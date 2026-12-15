@@ -11,7 +11,9 @@ import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
+import android.media.AudioFormat;
 import android.media.AudioManager;
+import android.media.AudioTrack;
 import android.media.ToneGenerator;
 import android.os.Handler;
 import android.os.Looper;
@@ -124,6 +126,8 @@ final class SparringHostController {
     private boolean settingsChanging;
     private boolean reopenedCompletedRecord;
     private ToneGenerator toneGenerator;
+    private Toast transientToast;
+    private final List<AudioTrack> activeSynthTracks = new ArrayList<>();
     private int onlineRefereeCount;
     private String hostAddress = "";
 
@@ -224,6 +228,17 @@ final class SparringHostController {
         running = false;
         visible = false;
         handler.removeCallbacksAndMessages(null);
+        for (AudioTrack track : activeSynthTracks) {
+            try {
+                track.stop();
+            } catch (Exception ignored) {
+            }
+            try {
+                track.release();
+            } catch (Exception ignored) {
+            }
+        }
+        activeSynthTracks.clear();
         if (toneGenerator != null) {
             try {
                 toneGenerator.release();
@@ -260,11 +275,11 @@ final class SparringHostController {
         if (previous != null && previous.matchNumber == next.matchNumber
                 && previous.currentRound == next.currentRound) {
             if (next.redPlus4 > previous.redPlus4 || next.bluePlus4 > previous.bluePlus4) {
-                playScoreTone(4);
+                playScoreSound(4);
             } else if (next.redPlus2 > previous.redPlus2 || next.bluePlus2 > previous.bluePlus2) {
-                playScoreTone(2);
+                playScoreSound(2);
             } else if (next.redPlus1 > previous.redPlus1 || next.bluePlus1 > previous.bluePlus1) {
-                playScoreTone(1);
+                playScoreSound(1);
             }
         }
         onlineRefereeCount = next.refereeCount;
@@ -668,7 +683,7 @@ final class SparringHostController {
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         winLp.topMargin = dp(18);
         center.addView(tvWinLabel, winLp);
-        tvWinHint = text("点击屏幕：进入下一已录入场次或返回本场 · 返回键回本场", 12, WHITE_MUTED, true);
+        tvWinHint = text("点击屏幕：进入下一未赛场次 / 全部完赛查看最后场次 · 返回键回本场", 12, WHITE_MUTED, true);
         tvWinHint.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -986,12 +1001,16 @@ final class SparringHostController {
             Toast.makeText(activity, "至少 2 位边裁在线后才能开始比赛", Toast.LENGTH_SHORT).show();
             return;
         }
+        boolean startsNewRound = "ready".equals(phase);
         if (remainingMs <= 0L) {
             remainingMs = roundDurationMs;
         }
         running = true;
         phase = "running";
         lastTickRealtime = SystemClock.elapsedRealtime();
+        if (startsNewRound) {
+            playBellSound();
+        }
         if (server != null) {
             server.updateSparringClock("running", currentRound, remainingMs);
         }
@@ -1099,13 +1118,105 @@ final class SparringHostController {
         advanceAfterRest();
     }
 
-    private void playScoreTone(int points) {
-        if (points == 4) {
-            playTone(ToneGenerator.TONE_PROP_BEEP2, 190);
-        } else if (points == 2) {
-            playTone(ToneGenerator.TONE_PROP_ACK, 140);
-        } else {
-            playTone(ToneGenerator.TONE_PROP_BEEP, 90);
+    private void playScoreSound(int points) {
+        final int sampleRate = 22050;
+        final int durationMs = points == 4 ? 205 : (points == 2 ? 150 : 115);
+        final int samples = sampleRate * durationMs / 1000;
+        final short[] pcm = new short[samples];
+        long seed = points == 4 ? 0x51A7F2D3L : (points == 2 ? 0x35C91B47L : 0x24E7A91DL);
+        double lp = 0.0;
+        double gain = points == 4 ? 0.85 : (points == 2 ? 0.75 : 0.65);
+        for (int i = 0; i < samples; i++) {
+            double progress = i / (double) samples;
+            double time = i / (double) sampleRate;
+            seed = seed * 1664525L + 1013904223L;
+            double white = (((seed >>> 8) & 0xFFFFFFL) / (double) 0x7FFFFFL) - 1.0;
+            double alpha = points == 4 ? 0.12 : 0.17;
+            lp += alpha * (white - lp);
+            double hiss = white - lp;
+            double attack = Math.min(1.0, progress / 0.055);
+            double decay = Math.pow(Math.max(0.0, 1.0 - progress), points == 4 ? 1.15 : 1.45);
+            double envelope = attack * decay;
+            double puffBody = Math.sin(2.0 * Math.PI * (165.0 - points * 12.0) * time)
+                    * Math.exp(-progress * 8.0) * 0.55;
+            double air = lp * 0.95 + hiss * 0.25;
+            double secondHiss = 0.0;
+            if (points >= 2) {
+                double center = points == 4 ? 0.43 : 0.38;
+                double width = points == 4 ? 0.16 : 0.12;
+                double d = (progress - center) / width;
+                secondHiss = Math.exp(-d * d) * hiss * (points == 4 ? 0.62 : 0.38);
+            }
+            double sample = Math.tanh((puffBody * 0.65 + air * 1.65 + secondHiss) * gain);
+            pcm[i] = (short) Math.round(sample * envelope * 0.82 * 32767.0);
+        }
+        playPcm(pcm, durationMs);
+    }
+
+    private void playBellSound() {
+        final int sampleRate = 22050;
+        final int durationMs = 1350;
+        final int samples = sampleRate * durationMs / 1000;
+        final short[] pcm = new short[samples];
+        final double[] strikes = {0.0, 0.19, 0.38};
+        final double[] pitches = {1230.0, 1320.0, 1410.0};
+        final double[] weights = {0.82, 0.92, 1.0};
+        for (int i = 0; i < samples; i++) {
+            double time = i / (double) sampleRate;
+            double mixed = 0.0;
+            for (int s = 0; s < strikes.length; s++) {
+                double local = time - strikes[s];
+                if (local < 0.0) {
+                    continue;
+                }
+                double strikeEnv = Math.min(1.0, local / 0.004) * Math.exp(-local * 5.2);
+                double base = pitches[s];
+                double ring = Math.sin(2.0 * Math.PI * base * local) * 0.55
+                        + Math.sin(2.0 * Math.PI * base * 2.72 * local) * 0.25
+                        + Math.sin(2.0 * Math.PI * base * 5.31 * local) * 0.12;
+                mixed += ring * strikeEnv * weights[s];
+            }
+            double tail = Math.sin(2.0 * Math.PI * 1410.0 * Math.max(0.0, time - 0.38))
+                    * Math.exp(-Math.max(0.0, time - 0.38) * 4.4) * 0.32;
+            double sample = Math.tanh((mixed + tail) * 0.30);
+            pcm[i] = (short) Math.round(sample * 32767.0);
+        }
+        playPcm(pcm, durationMs);
+    }
+
+    private void playPcm(short[] pcm, int durationMs) {
+        AudioTrack track = null;
+        try {
+            final int sampleRate = 22050;
+            int minBuffer = AudioTrack.getMinBufferSize(sampleRate,
+                    AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT);
+            int bufferSize = Math.max(pcm.length * 2, Math.max(0, minBuffer));
+            track = new AudioTrack(AudioManager.STREAM_MUSIC, sampleRate,
+                    AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT,
+                    bufferSize, AudioTrack.MODE_STATIC);
+            activeSynthTracks.add(track);
+            track.write(pcm, 0, pcm.length);
+            track.play();
+            final AudioTrack playing = track;
+            handler.postDelayed(() -> {
+                try {
+                    playing.stop();
+                } catch (Exception ignored) {
+                }
+                try {
+                    playing.release();
+                } catch (Exception ignored) {
+                }
+                activeSynthTracks.remove(playing);
+            }, durationMs + 100L);
+        } catch (Exception ignored) {
+            if (track != null) {
+                try {
+                    track.release();
+                } catch (Exception ignored2) {
+                }
+                activeSynthTracks.remove(track);
+            }
         }
     }
 
@@ -1144,7 +1255,7 @@ final class SparringHostController {
         boolean whole = "match".equals(scope);
         String title = whole ? "确认重置整场比赛" : "确认重置当前回合";
         String message = whole
-                ? "将清空全部回合的比分、犯规、技术得分数量、回合记录与计时，并回到 ROUND 1。是否确认？"
+                ? "将清空全部回合的比分、犯规、技术得分数量、回合记录与计时，回到 ROUND 1，并把本场已保存记录恢复为未比赛。是否确认？"
                 : "将把当前回合时间恢复为 " + formatClock(roundDurationMs)
                     + "，扣除本回合已得分数与犯规，并清空本回合技术得分。是否确认？";
         new AlertDialog.Builder(activity, android.R.style.Theme_Material_Dialog_Alert)
@@ -1169,13 +1280,26 @@ final class SparringHostController {
         if (server != null) {
             snapshot = server.resetSparring(scope);
         }
+        boolean recordRemoved = false;
+        if ("match".equals(scope) && competition != null) {
+            SparringMatchRecord existing = store.findSparringRecord(competition, currentMatchNumber);
+            if (existing != null) {
+                Competition updated = store.deleteRecord(competition.id, existing.id);
+                if (updated != null) {
+                    competition = updated;
+                    recordRemoved = true;
+                }
+            }
+        }
         phase = "ready";
         currentRound = snapshot == null ? 1 : snapshot.currentRound;
         remainingMs = roundDurationMs;
         lastTickRealtime = SystemClock.elapsedRealtime();
         render();
-        Toast.makeText(activity, "已重置" + ("match".equals(scope) ? "整场比赛" : "当前回合"),
-                Toast.LENGTH_SHORT).show();
+        String message = "match".equals(scope)
+                ? (recordRemoved ? "已重置整场比赛，原记录已恢复为未比赛" : "已重置整场比赛")
+                : "已重置当前回合";
+        Toast.makeText(activity, message, Toast.LENGTH_LONG).show();
     }
 
     private void showEndMatchDialog() {
@@ -1282,8 +1406,8 @@ final class SparringHostController {
         }
         showWinnerOverlay(ended);
         render();
-        Toast.makeText(activity, "场次 " + formatMatchNumber(ended.matchNumber)
-                + " 比赛信息已自动保存", Toast.LENGTH_LONG).show();
+        showTransientToast("场次 " + formatMatchNumber(ended.matchNumber)
+                + " 比赛信息已自动保存", Toast.LENGTH_LONG);
     }
 
     private void openNextAfterWinner() {
@@ -1295,16 +1419,25 @@ final class SparringHostController {
             callbacks.onGoHome();
             return;
         }
-        ScheduleEntry next = findNextPreparedPending(fresh);
-        if (next == null) {
+        int target = findNextPendingAfter(fresh, currentMatchNumber);
+        boolean allCompleted = false;
+        if (target < 0) {
+            target = findFirstPendingMatchNumber(fresh);
+            if (target < 0) {
+                target = findLastMatchNumber(fresh);
+                allCompleted = true;
+            }
+        }
+        if (target <= 0) {
             returnToFinishedCurrentMatch();
-            Toast.makeText(activity, "没有下一场已录入场次，可在“场次管理”中添加或切换",
-                    Toast.LENGTH_LONG).show();
             return;
         }
         hideWinnerOverlay();
         snapshot = null;
-        openMatch(fresh, next.matchNumber, true);
+        openMatch(fresh, target, true);
+        if (allCompleted) {
+            showTransientToast("当前全部场次已完成", Toast.LENGTH_LONG);
+        }
     }
 
     boolean handleBackFromWinner() {
@@ -1323,17 +1456,48 @@ final class SparringHostController {
         openMatch(competition, currentMatchNumber, true);
     }
 
-    private ScheduleEntry findNextPreparedPending(Competition comp) {
+    private int findNextPendingAfter(Competition comp, int afterMatchNumber) {
         if (comp == null) {
-            return null;
+            return -1;
         }
-        ScheduleEntry entry = store.findNextPending(comp);
-        if (entry == null) {
-            return null;
+        int best = Integer.MAX_VALUE;
+        for (ScheduleEntry entry : store.scheduleSorted(comp)) {
+            if (entry.matchNumber > afterMatchNumber && entry.matchNumber < best
+                    && !store.isCompleted(comp, entry.matchNumber)) {
+                best = entry.matchNumber;
+            }
         }
-        boolean redReady = entry.name != null && !entry.name.trim().isEmpty();
-        boolean blueReady = entry.opponentName != null && !entry.opponentName.trim().isEmpty();
-        return redReady && blueReady ? entry : null;
+        return best == Integer.MAX_VALUE ? -1 : best;
+    }
+
+    private int findFirstPendingMatchNumber(Competition comp) {
+        if (comp == null) {
+            return -1;
+        }
+        ScheduleEntry next = store.findNextPending(comp);
+        return next == null ? -1 : next.matchNumber;
+    }
+
+    private int findLastMatchNumber(Competition comp) {
+        if (comp == null) {
+            return -1;
+        }
+        int last = -1;
+        for (ScheduleEntry entry : comp.schedule) {
+            last = Math.max(last, entry.matchNumber);
+        }
+        for (SparringMatchRecord record : comp.sparringRecords) {
+            last = Math.max(last, record.matchNumber);
+        }
+        return last;
+    }
+
+    private void showTransientToast(String message, int duration) {
+        if (transientToast != null) {
+            transientToast.cancel();
+        }
+        transientToast = Toast.makeText(activity, message, duration);
+        transientToast.show();
     }
 
     private static String formatMatchNumber(int number) {

@@ -143,7 +143,7 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
     private int lastConnectedCount = -1;
     private boolean lastShowScoreEnabled;
     private boolean lastRunningUi;
-    private boolean advanceAfterScoreOverlay;
+    private Toast transientToast;
     private final List<AudioTrack> activeWhooshTracks = new ArrayList<>();
 
     private TextView tvIp;
@@ -2071,62 +2071,28 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
         lockedCompletedPoomsaeMatch = -1;
         pauseTimer();
         commitDurationEdit(false);
+        boolean recordRemoved = false;
+        if (currentCompetition != null) {
+            ContestRecord existing = competitionStore.findRecord(currentCompetition, currentMatchNumber);
+            if (existing != null) {
+                Competition updated = competitionStore.deleteRecord(currentCompetition.id, existing.id);
+                if (updated != null) {
+                    currentCompetition = updated;
+                    recordRemoved = true;
+                }
+            }
+        }
         remainingMs = durationMs;
         if (server != null) {
             server.resetRound(currentMatchNumber);
         }
         renderTimer();
         renderControls();
-        Toast.makeText(this, "已重置计时，并刷新边裁评分（场次 "
-                + formatMatchNumber(currentMatchNumber) + "）", Toast.LENGTH_SHORT).show();
-    }
-
-    private void nextRound() {
-        hideScoreOverlay();
-        pauseTimer();
-        commitDurationEdit(false);
-        Competition updated = currentCompetition == null ? null
-                : competitionStore.findById(currentCompetition.id);
-        if (updated == null) {
-            renderControls();
-            return;
+        String message = "已重置整场并刷新边裁评分（场次 " + formatMatchNumber(currentMatchNumber) + "）";
+        if (recordRemoved) {
+            message += "，原记录已恢复为未比赛";
         }
-        if (competitionStore.findRecord(updated, currentMatchNumber) == null) {
-            Toast.makeText(this, "当前场次尚未保存，请先点击“展示得分”保存成绩", Toast.LENGTH_LONG).show();
-            renderControls();
-            return;
-        }
-        ScheduleEntry next = findNextPreparedPending(updated);
-        if (next == null) {
-            Toast.makeText(this, "没有下一场已录入场次，请在右上角“场次管理”中添加或选择",
-                    Toast.LENGTH_LONG).show();
-            renderControls();
-            return;
-        }
-        currentCompetition = updated;
-        lockedCompletedPoomsaeMatch = -1;
-        advanceAfterScoreOverlay = false;
-        loadingDraft = true;
-        currentMatchNumber = next.matchNumber;
-        etName.setText(next.name);
-        etUnit.setText(next.unit);
-        etEvent.setText(next.event);
-        loadingDraft = false;
-        remainingMs = durationMs;
-        syncDraftToServer();
-        saveDraft();
-        if (server != null) {
-            server.resetRound(currentMatchNumber);
-        }
-        renderTimer();
-        renderControls();
-        String message = "已进入下一场 场次 " + formatMatchNumber(currentMatchNumber);
-        if (!next.name.isEmpty()) {
-            message += " · " + next.name;
-        } else {
-            message += " · 现场场次";
-        }
-        Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show();
     }
 
     private boolean saveCurrentRecord() {
@@ -2531,19 +2497,13 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
             Toast.makeText(this, "请先进入一场比赛", Toast.LENGTH_SHORT).show();
             return;
         }
-        boolean wasCompleted = competitionStore.findRecord(currentCompetition, currentMatchNumber) != null;
-        advanceAfterScoreOverlay = !wasCompleted;
         if (!saveCurrentRecord()) {
-            advanceAfterScoreOverlay = false;
             Toast.makeText(this, "保存当前场次失败，请检查姓名、单位、项目或比赛数据", Toast.LENGTH_LONG).show();
             return;
         }
         renderControls();
-        boolean nextReady = advanceAfterScoreOverlay
-                && findNextPreparedPending(currentCompetition) != null;
-        String scoreToast = "场次 " + formatMatchNumber(currentMatchNumber) + " 成绩已保存";
-        scoreToast += nextReady ? " · 点击屏幕进入下一场" : " · 点击屏幕返回本场";
-        Toast.makeText(this, scoreToast, Toast.LENGTH_LONG).show();
+        String scoreToast = "场次 " + formatMatchNumber(currentMatchNumber) + " 成绩已保存 · 点击屏幕继续";
+        showTransientToast(scoreToast, Toast.LENGTH_LONG);
         String name = snapshot.name == null || snapshot.name.isEmpty() ? "未录入姓名" : snapshot.name;
         String unit = snapshot.unit == null || snapshot.unit.isEmpty() ? "未录入单位" : snapshot.unit;
         String event = snapshot.event == null || snapshot.event.isEmpty() ? "未录入项目" : snapshot.event;
@@ -2574,13 +2534,23 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
         Competition updated = competitionStore.findById(currentCompetition.id);
         if (updated != null) {
             currentCompetition = updated;
+            int target = findNextPendingAfter(updated, currentMatchNumber);
+            boolean allCompleted = false;
+            if (target < 0) {
+                target = findFirstPendingMatchNumber(updated);
+                if (target < 0) {
+                    target = findLastMatchNumber(updated);
+                    allCompleted = true;
+                }
+            }
+            if (target > 0) {
+                enterPoomsaeMatch(updated, target);
+                if (allCompleted) {
+                    showTransientToast("当前全部场次已完成", Toast.LENGTH_LONG);
+                }
+                return;
+            }
         }
-        if (advanceAfterScoreOverlay && updated != null
-                && findNextPreparedPending(updated) != null) {
-            nextRound();
-            return;
-        }
-        advanceAfterScoreOverlay = false;
         hideScoreOverlay();
         lockedCompletedPoomsaeMatch = currentMatchNumber;
         renderTimer();
@@ -2588,20 +2558,40 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
         renderJudgeCards();
     }
 
-    private ScheduleEntry findNextPreparedPending(Competition competition) {
+    private int findNextPendingAfter(Competition competition, int afterMatchNumber) {
         if (competition == null) {
-            return null;
+            return -1;
         }
-        ScheduleEntry entry = competitionStore.findNextPending(competition);
-        if (entry == null) {
-            return null;
+        int best = Integer.MAX_VALUE;
+        for (ScheduleEntry entry : competition.schedule) {
+            if (entry.matchNumber > afterMatchNumber && entry.matchNumber < best
+                    && !competitionStore.isCompleted(competition, entry.matchNumber)) {
+                best = entry.matchNumber;
+            }
         }
-        if (!competition.isSparring()) {
-            return entry.name != null && !entry.name.trim().isEmpty() ? entry : null;
+        return best == Integer.MAX_VALUE ? -1 : best;
+    }
+
+    private int findFirstPendingMatchNumber(Competition competition) {
+        if (competition == null) {
+            return -1;
         }
-        boolean redReady = entry.name != null && !entry.name.trim().isEmpty();
-        boolean blueReady = entry.opponentName != null && !entry.opponentName.trim().isEmpty();
-        return redReady && blueReady ? entry : null;
+        ScheduleEntry next = competitionStore.findNextPending(competition);
+        return next == null ? -1 : next.matchNumber;
+    }
+
+    private int findLastMatchNumber(Competition competition) {
+        if (competition == null) {
+            return -1;
+        }
+        int last = -1;
+        for (ScheduleEntry entry : competition.schedule) {
+            last = Math.max(last, entry.matchNumber);
+        }
+        for (ContestRecord record : competition.records) {
+            last = Math.max(last, record.matchNumber);
+        }
+        return last;
     }
 
     private void playPoomsaeScoreReceivedSound() {
@@ -2640,6 +2630,14 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
             }, durationMs + 100L);
         } catch (Exception ignored) {
         }
+    }
+
+    private void showTransientToast(String message, int duration) {
+        if (transientToast != null) {
+            transientToast.cancel();
+        }
+        transientToast = Toast.makeText(this, message, duration);
+        transientToast.show();
     }
 
     private void hideScoreOverlay() {
