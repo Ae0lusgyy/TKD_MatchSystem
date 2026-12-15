@@ -20,6 +20,9 @@ import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
+import android.media.AudioFormat;
+import android.media.AudioManager;
+import android.media.AudioTrack;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -140,7 +143,8 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
     private int lastConnectedCount = -1;
     private boolean lastShowScoreEnabled;
     private boolean lastRunningUi;
-    private boolean lastNextVisible;
+    private boolean advanceAfterScoreOverlay;
+    private final List<AudioTrack> activeWhooshTracks = new ArrayList<>();
 
     private TextView tvIp;
     private View ipBox;
@@ -162,7 +166,6 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
     private TextView tvJudgeEmpty;
     private TextView btnStartPause;
     private TextView btnReset;
-    private TextView btnNext;
     private TextView btnShowScore;
     private FrameLayout rootContainer;
     private LinearLayout homePage;
@@ -292,6 +295,17 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
     protected void onDestroy() {
         destroyed = true;
         uiHandler.removeCallbacksAndMessages(null);
+        for (AudioTrack track : activeWhooshTracks) {
+            try {
+                track.stop();
+            } catch (Exception ignored) {
+            }
+            try {
+                track.release();
+            } catch (Exception ignored) {
+            }
+        }
+        activeWhooshTracks.clear();
         if (sparringController != null) {
             sparringController.destroy();
         }
@@ -317,6 +331,9 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
             closeScoreDisplayAndAdvance();
             return;
         }
+        if (sparringController != null && sparringController.handleBackFromWinner()) {
+            return;
+        }
         if (deskPage != null && (deskPage.getVisibility() == View.VISIBLE
                 || (sparringPage != null && sparringPage.getVisibility() == View.VISIBLE))) {
             showHomeScreen();
@@ -332,7 +349,16 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
         }
         runOnUiThread(() -> {
             if (!destroyed) {
+                Snapshot before = snapshot;
+                boolean receivedPoomsaeScore = before != null && newSnapshot != null
+                        && "poomsae".equals(before.mode) && "poomsae".equals(newSnapshot.mode)
+                        && before.roundId == newSnapshot.roundId
+                        && before.matchNumber == newSnapshot.matchNumber
+                        && newSnapshot.submittedCount > before.submittedCount;
                 applySnapshot(newSnapshot, true);
+                if (receivedPoomsaeScore) {
+                    playPoomsaeScoreReceivedSound();
+                }
                 if (sparringController != null) {
                     if ("sparring".equals(newSnapshot.mode) && server != null) {
                         sparringController.onServerChanged(server.getSparringSnapshot());
@@ -997,26 +1023,19 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
                 startTimer();
             }
         });
-        addActionButton(row, btnStartPause, 1.18f, 0);
+        addActionButton(row, btnStartPause, 1.25f, 0);
 
         btnReset = button("重置", COLOR_SURFACE_2, COLOR_SURFACE_3, COLOR_DISABLED,
                 COLOR_TEXT, 11, 14, true);
         btnReset.setBackground(stateBackground(COLOR_SURFACE_2, COLOR_SURFACE_3, COLOR_DISABLED,
                 11, COLOR_BORDER, 0xFF365B86, COLOR_BORDER));
         btnReset.setOnClickListener(v -> resetRound());
-        addActionButton(row, btnReset, 0.92f, 6);
-
-        btnNext = button("下一局", COLOR_SURFACE_2, COLOR_SURFACE_3, COLOR_DISABLED,
-                COLOR_TEXT, 11, 14, true);
-        btnNext.setBackground(stateBackground(COLOR_SURFACE_2, COLOR_SURFACE_3, COLOR_DISABLED,
-                11, COLOR_BORDER, 0xFF365B86, COLOR_BORDER));
-        btnNext.setOnClickListener(v -> nextRound());
-        addActionButton(row, btnNext, 0.92f, 6);
+        addActionButton(row, btnReset, 0.95f, 6);
 
         btnShowScore = button("展示得分", COLOR_GREEN, COLOR_GREEN_DARK, COLOR_DISABLED,
                 0xFF06251C, 11, 15, true);
         btnShowScore.setOnClickListener(v -> showScoreOverlay());
-        addActionButton(row, btnShowScore, 1.25f, 6);
+        addActionButton(row, btnShowScore, 1.35f, 6);
         return row;
     }
 
@@ -1363,7 +1382,8 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
         if (durationMs < 1_000L || durationMs > 5_999_000L) {
             durationMs = HostHttpServer.DEFAULT_DURATION_MS;
         }
-        remainingMs = durationMs;
+        remainingMs = record == null ? durationMs
+                : Math.max(0L, durationMs - Math.max(0L, Math.min(durationMs, record.elapsedMs)));
         etDuration.setText(formatCountdown(durationMs));
         loadingDraft = false;
         lastTimerText = "";
@@ -2076,15 +2096,16 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
             renderControls();
             return;
         }
-        ScheduleEntry next = competitionStore.findNextPending(updated);
+        ScheduleEntry next = findNextPreparedPending(updated);
         if (next == null) {
-            Toast.makeText(this, "没有下一场，请在右上角“场次管理”中添加空白场次",
+            Toast.makeText(this, "没有下一场已录入场次，请在右上角“场次管理”中添加或选择",
                     Toast.LENGTH_LONG).show();
             renderControls();
             return;
         }
         currentCompetition = updated;
         lockedCompletedPoomsaeMatch = -1;
+        advanceAfterScoreOverlay = false;
         loadingDraft = true;
         currentMatchNumber = next.matchNumber;
         etName.setText(next.name);
@@ -2324,12 +2345,6 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
             btnShowScore.setEnabled(canShow);
             btnShowScore.setAlpha(canShow ? 1f : 0.72f);
         }
-        boolean hasNext = hasNextMatchAvailable();
-        int nextVisibility = hasNext ? View.VISIBLE : View.GONE;
-        if (lastNextVisible != hasNext || btnNext.getVisibility() != nextVisibility) {
-            lastNextVisible = hasNext;
-            btnNext.setVisibility(nextVisibility);
-        }
         if (snapshot != null && lastConnectedCount != snapshot.connectedCount) {
             lastConnectedCount = snapshot.connectedCount;
             String countText = "已连接 " + snapshot.connectedCount + "/" + snapshot.maxReferees;
@@ -2341,17 +2356,6 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
             applyConnectionCount(tvHomeCount, countText, textColor, fillColor, strokeColor);
             applyConnectionCount(tvSparringCount, countText, textColor, fillColor, strokeColor);
         }
-    }
-
-    private boolean hasNextMatchAvailable() {
-        if (currentCompetition == null || currentCompetition.isSparring() || snapshot == null) {
-            return false;
-        }
-        Competition fresh = competitionStore.findById(currentCompetition.id);
-        if (fresh == null || competitionStore.findRecord(fresh, currentMatchNumber) == null) {
-            return false;
-        }
-        return competitionStore.findNextPending(fresh) != null;
     }
 
     private void applyConnectionCount(TextView view, String textValue, int textColor,
@@ -2527,13 +2531,19 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
             Toast.makeText(this, "请先进入一场比赛", Toast.LENGTH_SHORT).show();
             return;
         }
+        boolean wasCompleted = competitionStore.findRecord(currentCompetition, currentMatchNumber) != null;
+        advanceAfterScoreOverlay = !wasCompleted;
         if (!saveCurrentRecord()) {
+            advanceAfterScoreOverlay = false;
             Toast.makeText(this, "保存当前场次失败，请检查姓名、单位、项目或比赛数据", Toast.LENGTH_LONG).show();
             return;
         }
         renderControls();
-        Toast.makeText(this, "场次 " + formatMatchNumber(currentMatchNumber) + " 成绩已保存",
-                Toast.LENGTH_SHORT).show();
+        boolean nextReady = advanceAfterScoreOverlay
+                && findNextPreparedPending(currentCompetition) != null;
+        String scoreToast = "场次 " + formatMatchNumber(currentMatchNumber) + " 成绩已保存";
+        scoreToast += nextReady ? " · 点击屏幕进入下一场" : " · 点击屏幕返回本场";
+        Toast.makeText(this, scoreToast, Toast.LENGTH_LONG).show();
         String name = snapshot.name == null || snapshot.name.isEmpty() ? "未录入姓名" : snapshot.name;
         String unit = snapshot.unit == null || snapshot.unit.isEmpty() ? "未录入单位" : snapshot.unit;
         String event = snapshot.event == null || snapshot.event.isEmpty() ? "未录入项目" : snapshot.event;
@@ -2562,13 +2572,74 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
             return;
         }
         Competition updated = competitionStore.findById(currentCompetition.id);
-        if (updated != null && competitionStore.findRecord(updated, currentMatchNumber) != null
-                && competitionStore.findNextPending(updated) != null) {
+        if (updated != null) {
             currentCompetition = updated;
+        }
+        if (advanceAfterScoreOverlay && updated != null
+                && findNextPreparedPending(updated) != null) {
             nextRound();
             return;
         }
+        advanceAfterScoreOverlay = false;
         hideScoreOverlay();
+        lockedCompletedPoomsaeMatch = currentMatchNumber;
+        renderTimer();
+        renderControls();
+        renderJudgeCards();
+    }
+
+    private ScheduleEntry findNextPreparedPending(Competition competition) {
+        if (competition == null) {
+            return null;
+        }
+        ScheduleEntry entry = competitionStore.findNextPending(competition);
+        if (entry == null) {
+            return null;
+        }
+        if (!competition.isSparring()) {
+            return entry.name != null && !entry.name.trim().isEmpty() ? entry : null;
+        }
+        boolean redReady = entry.name != null && !entry.name.trim().isEmpty();
+        boolean blueReady = entry.opponentName != null && !entry.opponentName.trim().isEmpty();
+        return redReady && blueReady ? entry : null;
+    }
+
+    private void playPoomsaeScoreReceivedSound() {
+        try {
+            final int sampleRate = 22050;
+            final int durationMs = 150;
+            final int samples = sampleRate * durationMs / 1000;
+            short[] pcm = new short[samples];
+            double phase = 0.0;
+            for (int i = 0; i < samples; i++) {
+                double progress = i / (double) samples;
+                double frequency = 1550.0 - 950.0 * progress;
+                phase += 2.0 * Math.PI * frequency / sampleRate;
+                double envelope = Math.pow(1.0 - progress, 1.8);
+                pcm[i] = (short) Math.round(Math.sin(phase) * 0.30 * 32767.0 * envelope);
+            }
+            int minBuffer = AudioTrack.getMinBufferSize(sampleRate,
+                    AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT);
+            int bufferSize = Math.max(samples * 2, Math.max(0, minBuffer));
+            AudioTrack track = new AudioTrack(AudioManager.STREAM_MUSIC, sampleRate,
+                    AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT,
+                    bufferSize, AudioTrack.MODE_STATIC);
+            activeWhooshTracks.add(track);
+            track.write(pcm, 0, pcm.length);
+            track.play();
+            uiHandler.postDelayed(() -> {
+                try {
+                    track.stop();
+                } catch (Exception ignored) {
+                }
+                try {
+                    track.release();
+                } catch (Exception ignored) {
+                }
+                activeWhooshTracks.remove(track);
+            }, durationMs + 100L);
+        } catch (Exception ignored) {
+        }
     }
 
     private void hideScoreOverlay() {
@@ -3108,7 +3179,7 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
         footer.setOrientation(LinearLayout.HORIZONTAL);
         footer.setGravity(Gravity.CENTER_VERTICAL);
         TextView hint = text(selected == null ? "赛事首页可创建比赛"
-                : "场次按编号顺序进行；添加空白场次后才会出现新的下一局", 9, COLOR_MUTED, false);
+                : "场次按编号顺序进行；需要加赛或跳场请在此导入、添加空白场次或点击场次", 9, COLOR_MUTED, false);
         LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         footer.addView(hint, hintLp);

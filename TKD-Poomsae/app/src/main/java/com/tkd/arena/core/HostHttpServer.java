@@ -748,7 +748,9 @@ public final class HostHttpServer {
         synchronized (lock) {
             synchronized (sparring) {
                 boolean red = "red".equals(side);
-                if (!"running".equals(sparring.phase) && !"paused".equals(sparring.phase)) {
+                // Fouls are recorded while the clock is stopped (before start or paused),
+                // never while the round clock is flowing.
+                if (!"ready".equals(sparring.phase) && !"paused".equals(sparring.phase)) {
                     return new SparringSnapshot(sparring, connectedSparringRefereesLocked());
                 }
                 if (red) {

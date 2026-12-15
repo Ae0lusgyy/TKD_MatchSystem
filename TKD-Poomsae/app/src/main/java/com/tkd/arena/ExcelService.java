@@ -60,7 +60,7 @@ final class ExcelService {
         addGuide(guideRows, "场次生成", "每一条有效名单按行顺序生成一个待比赛场次，例如场次 001、002……");
         addGuide(guideRows, "重复导入", "已有待赛名单时，导入时可选择“替换待赛名单”或“追加到名单末尾”。");
         addGuide(guideRows, "现场加场", "现场临时增加选手时，在主机选择“新增现场场次”，新场次的姓名、单位和项目为空，可直接输入。");
-        addGuide(guideRows, "下一场规则", "点击“下一局”后自动加载下一位待比赛名单；没有待赛名单时进入空白现场场次。");
+        addGuide(guideRows, "下一场规则", "展示得分后，若下一待赛场次已录入姓名则自动进入；未录入的空白场次请在“场次管理”中选择或补充。");
         Sheet guide = new Sheet("填写说明", guideRows, new int[]{16, 76});
         return XlsxCodec.writeWorkbook(Arrays.asList(roster, guide));
     }

@@ -352,7 +352,7 @@
       ui.statusPill.classList.add('submitted');
       ui.submitLabel.textContent = '已提交';
       ui.judgeState.textContent = '已提交 · 评分已锁定';
-      ui.judgeHint.textContent = '等待主机重置或进入下一局';
+      ui.judgeHint.textContent = '等待主机重置或进入下一场';
       ui.centerStatus.classList.add('submitted');
     } else if (connected) {
       ui.statusPill.textContent = '待提交';

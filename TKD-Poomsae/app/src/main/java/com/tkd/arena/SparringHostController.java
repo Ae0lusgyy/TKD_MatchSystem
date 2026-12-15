@@ -119,6 +119,7 @@ final class SparringHostController {
     private boolean visible;
     private boolean destroyed;
     private boolean restTenSecondHornPlayed;
+    private int restCountdownStage;
     private boolean finishingMatch;
     private boolean settingsChanging;
     private boolean reopenedCompletedRecord;
@@ -158,7 +159,17 @@ final class SparringHostController {
                 }
                 if (!restTenSecondHornPlayed && remainingMs <= 10_000L) {
                     restTenSecondHornPlayed = true;
-                    playHorn(700);
+                    playTone(ToneGenerator.TONE_SUP_ERROR, 700);
+                }
+                if (restCountdownStage == 0 && remainingMs <= 3_000L) {
+                    restCountdownStage = 1;
+                    playTone(ToneGenerator.TONE_PROP_BEEP, 160);
+                } else if (restCountdownStage == 1 && remainingMs <= 2_000L) {
+                    restCountdownStage = 2;
+                    playTone(ToneGenerator.TONE_PROP_BEEP, 160);
+                } else if (restCountdownStage == 2 && remainingMs <= 1_000L) {
+                    restCountdownStage = 3;
+                    playTone(ToneGenerator.TONE_SUP_ERROR, 900);
                 }
                 if (remainingMs <= 0L) {
                     handler.removeCallbacks(this);
@@ -244,7 +255,18 @@ final class SparringHostController {
         if (destroyed || next == null) {
             return;
         }
+        SparringSnapshot previous = snapshot;
         snapshot = next;
+        if (previous != null && previous.matchNumber == next.matchNumber
+                && previous.currentRound == next.currentRound) {
+            if (next.redPlus4 > previous.redPlus4 || next.bluePlus4 > previous.bluePlus4) {
+                playScoreTone(4);
+            } else if (next.redPlus2 > previous.redPlus2 || next.bluePlus2 > previous.bluePlus2) {
+                playScoreTone(2);
+            } else if (next.redPlus1 > previous.redPlus1 || next.bluePlus1 > previous.bluePlus1) {
+                playScoreTone(1);
+            }
+        }
         onlineRefereeCount = next.refereeCount;
         totalRounds = next.totalRounds;
         if ("ended".equals(next.phase) && !finishingMatch && !"ended".equals(phase)) {
@@ -646,7 +668,7 @@ final class SparringHostController {
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         winLp.topMargin = dp(18);
         center.addView(tvWinLabel, winLp);
-        tvWinHint = text("点击屏幕进入下一待赛场次 · 返回键回首页", 12, WHITE_MUTED, true);
+        tvWinHint = text("点击屏幕：进入下一已录入场次或返回本场 · 返回键回本场", 12, WHITE_MUTED, true);
         tvWinHint.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -782,6 +804,7 @@ final class SparringHostController {
         currentRound = config.initialRound;
         remainingMs = reopenedCompletedRecord ? 0L : roundDurationMs;
         restTenSecondHornPlayed = false;
+        restCountdownStage = 0;
         hideWinnerOverlay();
         hideRestOverlay();
         if (record != null) {
@@ -866,6 +889,8 @@ final class SparringHostController {
             tvPhaseHint.setText("比 赛 结 束");
         } else if (reopenedCompletedRecord) {
             tvPhaseHint.setText("已 结 束 · 请 先 重 置");
+        } else if (("ready".equals(phase) || "paused".equals(phase)) && s.refereeCount < 2) {
+            tvPhaseHint.setText("需 至 少 2 位 裁 判 在 线");
         } else {
             tvPhaseHint.setText("等 待 开 始");
         }
@@ -873,19 +898,26 @@ final class SparringHostController {
 
     private void renderControls(SparringSnapshot s) {
         boolean activeRound = "ready".equals(phase) || "paused".equals(phase) || "running".equals(phase);
+        boolean stoppedForActions = "ready".equals(phase) || "paused".equals(phase);
+        boolean enoughReferees = s != null && s.refereeCount >= 2;
         if (reopenedCompletedRecord) {
             btnStartPause.setText("需先重置");
         } else if ("running".equals(phase)) {
             btnStartPause.setText("暂停");
+        } else if (activeRound && !enoughReferees) {
+            btnStartPause.setText("裁判不足");
         } else if (activeRound) {
             btnStartPause.setText("开始");
         } else {
             btnStartPause.setText("等待");
         }
-        btnStartPause.setEnabled(activeRound && !reopenedCompletedRecord);
-        btnReset.setEnabled(activeRound && competition != null);
-        btnEndMatch.setEnabled(activeRound && competition != null);
-        boolean foulEnabled = "running".equals(phase) || "paused".equals(phase);
+        boolean clockToggleEnabled = "running".equals(phase)
+                || (!reopenedCompletedRecord && stoppedForActions && enoughReferees);
+        btnStartPause.setEnabled(clockToggleEnabled);
+        btnReset.setEnabled(stoppedForActions && competition != null);
+        btnEndMatch.setEnabled(stoppedForActions && competition != null);
+        // Fouls may be recorded before the clock starts or while paused, never while running.
+        boolean foulEnabled = !reopenedCompletedRecord && stoppedForActions;
         btnRedFoul.setEnabled(foulEnabled);
         btnBlueFoul.setEnabled(foulEnabled);
         btnReset.setAlpha(btnReset.isEnabled() ? 1f : 0.45f);
@@ -950,6 +982,10 @@ final class SparringHostController {
         if (!"ready".equals(phase) && !"paused".equals(phase)) {
             return;
         }
+        if (snapshot == null || snapshot.refereeCount < 2) {
+            Toast.makeText(activity, "至少 2 位边裁在线后才能开始比赛", Toast.LENGTH_SHORT).show();
+            return;
+        }
         if (remainingMs <= 0L) {
             remainingMs = roundDurationMs;
         }
@@ -983,17 +1019,22 @@ final class SparringHostController {
         if (server == null || competition == null) {
             return;
         }
-        if (!"running".equals(phase) && !"paused".equals(phase)) {
+        if (reopenedCompletedRecord || (!"ready".equals(phase) && !"paused".equals(phase))) {
+            Toast.makeText(activity, "计时进行中不能判犯规", Toast.LENGTH_SHORT).show();
             return;
         }
+        SparringSnapshot before = snapshot;
         SparringSnapshot result = server.addSparringFoul(side);
+        if (before != null && (result.redFouls > before.redFouls || result.blueFouls > before.blueFouls)) {
+            playFoulTone();
+        }
         // Foul limit can end the match immediately; onServerChanged() handles that transition.
         snapshot = result;
         render();
     }
 
     private void handleRoundTimeEnd() {
-        playHorn(1100);
+        playTone(ToneGenerator.TONE_SUP_ERROR, 1000);
         long now = SystemClock.elapsedRealtime();
         if (server != null) {
             server.updateSparringClock("round_end", currentRound, 0L);
@@ -1005,6 +1046,7 @@ final class SparringHostController {
                 running = false;
                 remainingMs = restDurationMs;
                 restTenSecondHornPlayed = false;
+                restCountdownStage = 0;
                 lastTickRealtime = now;
                 if (server != null) {
                     server.updateSparringClock("rest", currentRound, remainingMs);
@@ -1037,6 +1079,7 @@ final class SparringHostController {
         running = false;
         handler.removeCallbacks(clockTicker);
         restTenSecondHornPlayed = false;
+        restCountdownStage = 0;
         if (server != null) {
             snapshot = server.startNextSparringRound();
         }
@@ -1056,18 +1099,36 @@ final class SparringHostController {
         advanceAfterRest();
     }
 
-    private void playHorn(int durationMs) {
+    private void playScoreTone(int points) {
+        if (points == 4) {
+            playTone(ToneGenerator.TONE_PROP_BEEP2, 190);
+        } else if (points == 2) {
+            playTone(ToneGenerator.TONE_PROP_ACK, 140);
+        } else {
+            playTone(ToneGenerator.TONE_PROP_BEEP, 90);
+        }
+    }
+
+    private void playFoulTone() {
+        playTone(ToneGenerator.TONE_PROP_NACK, 240);
+    }
+
+    private void playTone(int tone, int durationMs) {
         try {
             if (toneGenerator == null) {
                 toneGenerator = new ToneGenerator(AudioManager.STREAM_MUSIC, 100);
             }
-            toneGenerator.startTone(ToneGenerator.TONE_SUP_ERROR, durationMs);
+            toneGenerator.startTone(tone, durationMs);
         } catch (Exception ignored) {
         }
     }
 
     private void showResetScopeDialog() {
         if (competition == null) {
+            return;
+        }
+        if ("running".equals(phase)) {
+            Toast.makeText(activity, "计时进行中不能重置，请先暂停", Toast.LENGTH_SHORT).show();
             return;
         }
         new AlertDialog.Builder(activity, android.R.style.Theme_Material_Dialog_Alert)
@@ -1095,7 +1156,11 @@ final class SparringHostController {
     }
 
     private void performReset(String scope) {
+        if ("running".equals(phase)) {
+            return;
+        }
         reopenedCompletedRecord = false;
+        restCountdownStage = 0;
         running = false;
         handler.removeCallbacks(clockTicker);
         restTenSecondHornPlayed = false;
@@ -1115,6 +1180,10 @@ final class SparringHostController {
 
     private void showEndMatchDialog() {
         if (competition == null) {
+            return;
+        }
+        if ("running".equals(phase)) {
+            Toast.makeText(activity, "计时进行中不能终止比赛，请先暂停", Toast.LENGTH_SHORT).show();
             return;
         }
         new AlertDialog.Builder(activity, android.R.style.Theme_Material_Dialog_Alert)
@@ -1226,9 +1295,45 @@ final class SparringHostController {
             callbacks.onGoHome();
             return;
         }
+        ScheduleEntry next = findNextPreparedPending(fresh);
+        if (next == null) {
+            returnToFinishedCurrentMatch();
+            Toast.makeText(activity, "没有下一场已录入场次，可在“场次管理”中添加或切换",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
         hideWinnerOverlay();
         snapshot = null;
-        openMatch(fresh, -1, true);
+        openMatch(fresh, next.matchNumber, true);
+    }
+
+    boolean handleBackFromWinner() {
+        if (winnerOverlay != null && winnerOverlay.getVisibility() == View.VISIBLE) {
+            returnToFinishedCurrentMatch();
+            return true;
+        }
+        return false;
+    }
+
+    private void returnToFinishedCurrentMatch() {
+        if (competition == null) {
+            return;
+        }
+        hideWinnerOverlay();
+        openMatch(competition, currentMatchNumber, true);
+    }
+
+    private ScheduleEntry findNextPreparedPending(Competition comp) {
+        if (comp == null) {
+            return null;
+        }
+        ScheduleEntry entry = store.findNextPending(comp);
+        if (entry == null) {
+            return null;
+        }
+        boolean redReady = entry.name != null && !entry.name.trim().isEmpty();
+        boolean blueReady = entry.opponentName != null && !entry.opponentName.trim().isEmpty();
+        return redReady && blueReady ? entry : null;
     }
 
     private static String formatMatchNumber(int number) {
