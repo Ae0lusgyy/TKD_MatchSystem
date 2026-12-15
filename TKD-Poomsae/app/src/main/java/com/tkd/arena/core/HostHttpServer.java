@@ -33,6 +33,7 @@ import java.util.regex.Pattern;
  */
 public final class HostHttpServer {
     public static final int MAX_REFEREES = 7;
+    public static final int MAX_SPARRING_REFEREES = 3;
     public static final long DEFAULT_DURATION_MS = 90_000L;
     public static final int DEFAULT_PORT = 8080;
 
@@ -43,6 +44,9 @@ public final class HostHttpServer {
 
     public interface Listener {
         void onStateChanged(Snapshot snapshot);
+
+        default void onSparringChanged(SparringSnapshot snapshot) {
+        }
     }
 
     public static final class Resource {
@@ -112,6 +116,205 @@ public final class HostHttpServer {
         }
     }
 
+    public static final class SparringRoundView {
+        public final int roundNumber;
+        public final int redScore;
+        public final int blueScore;
+        public final int redFouls;
+        public final int blueFouls;
+        public final int redPlus1;
+        public final int redPlus2;
+        public final int redPlus4;
+        public final int bluePlus1;
+        public final int bluePlus2;
+        public final int bluePlus4;
+
+        public SparringRoundView(int roundNumber, int redScore, int blueScore, int redFouls, int blueFouls,
+                                 int redPlus1, int redPlus2, int redPlus4,
+                                 int bluePlus1, int bluePlus2, int bluePlus4) {
+            this.roundNumber = roundNumber;
+            this.redScore = redScore;
+            this.blueScore = blueScore;
+            this.redFouls = redFouls;
+            this.blueFouls = blueFouls;
+            this.redPlus1 = redPlus1;
+            this.redPlus2 = redPlus2;
+            this.redPlus4 = redPlus4;
+            this.bluePlus1 = bluePlus1;
+            this.bluePlus2 = bluePlus2;
+            this.bluePlus4 = bluePlus4;
+        }
+    }
+
+    public static final class SparringConfig {
+        public int matchNumber = 1;
+        public long roundDurationMs = 120_000L;
+        public long restDurationMs = 60_000L;
+        public int totalRounds = 3;
+        public int foulLimit = 10;
+        public int initialRound = 1;
+        public String scoringSystem = "total";
+        public String ruleMode = "noHead";
+        public String weightClass = "";
+        public String stage = "";
+        public String redName = "";
+        public String redUnit = "";
+        public String blueName = "";
+        public String blueUnit = "";
+        public int redScore;
+        public int blueScore;
+        public int redFouls;
+        public int blueFouls;
+        public int redPlus1;
+        public int redPlus2;
+        public int redPlus4;
+        public int bluePlus1;
+        public int bluePlus2;
+        public int bluePlus4;
+        public int redRoundScore;
+        public int blueRoundScore;
+        public int redRoundFouls;
+        public int blueRoundFouls;
+        public int redRoundPlus1;
+        public int redRoundPlus2;
+        public int redRoundPlus4;
+        public int blueRoundPlus1;
+        public int blueRoundPlus2;
+        public int blueRoundPlus4;
+        public List<SparringRoundView> previousRounds = new ArrayList<>();
+    }
+
+    public static final class SparringSnapshot {
+        public final String phase;
+        public final String winnerSide;
+        public final String endReason;
+        public final String scoringSystem;
+        public final String ruleMode;
+        public final String weightClass;
+        public final String stage;
+        public final String redName;
+        public final String redUnit;
+        public final String blueName;
+        public final String blueUnit;
+        public final int matchNumber;
+        public final int currentRound;
+        public final int totalRounds;
+        public final int foulLimit;
+        public final int refereeCount;
+        public final int maxReferees;
+        public final long remainingMs;
+        public final long roundDurationMs;
+        public final long restDurationMs;
+        public final int redScore;
+        public final int blueScore;
+        public final int redFouls;
+        public final int blueFouls;
+        public final int redPlus1;
+        public final int redPlus2;
+        public final int redPlus4;
+        public final int bluePlus1;
+        public final int bluePlus2;
+        public final int bluePlus4;
+        public final List<SparringRoundView> rounds;
+        public final boolean canScore;
+
+        private SparringSnapshot(SparringState state, int refereeCount) {
+            phase = state.phase;
+            winnerSide = state.winnerSide;
+            endReason = state.endReason;
+            scoringSystem = state.scoringSystem;
+            ruleMode = state.ruleMode;
+            weightClass = state.weightClass;
+            stage = state.stage;
+            redName = state.redName;
+            redUnit = state.redUnit;
+            blueName = state.blueName;
+            blueUnit = state.blueUnit;
+            matchNumber = state.matchNumber;
+            currentRound = state.currentRound;
+            totalRounds = state.totalRounds;
+            foulLimit = state.foulLimit;
+            this.refereeCount = refereeCount;
+            maxReferees = MAX_SPARRING_REFEREES;
+            remainingMs = Math.max(0L, state.remainingMs);
+            roundDurationMs = state.roundDurationMs;
+            restDurationMs = state.restDurationMs;
+            redScore = state.redScore;
+            blueScore = state.blueScore;
+            redFouls = state.redFouls;
+            blueFouls = state.blueFouls;
+            redPlus1 = state.redPlus1;
+            redPlus2 = state.redPlus2;
+            redPlus4 = state.redPlus4;
+            bluePlus1 = state.bluePlus1;
+            bluePlus2 = state.bluePlus2;
+            bluePlus4 = state.bluePlus4;
+            rounds = Collections.unmodifiableList(new ArrayList<>(state.rounds));
+            canScore = "running".equals(phase) && refereeCount >= 2;
+        }
+    }
+
+    private static final class PressMark {
+        final int judgeId;
+        final long timestampNanos;
+
+        PressMark(int judgeId, long timestampNanos) {
+            this.judgeId = judgeId;
+            this.timestampNanos = timestampNanos;
+        }
+    }
+
+    private static final class SparringState {
+        String phase = "ready";
+        String winnerSide = "";
+        String endReason = "";
+        String scoringSystem = "total";
+        String ruleMode = "noHead";
+        String weightClass = "";
+        String stage = "";
+        String redName = "";
+        String redUnit = "";
+        String blueName = "";
+        String blueUnit = "";
+        int matchNumber = 1;
+        int currentRound = 1;
+        int totalRounds = 3;
+        int foulLimit = 10;
+        long remainingMs = 120_000L;
+        long roundDurationMs = 120_000L;
+        long restDurationMs = 60_000L;
+        int redScore;
+        int blueScore;
+        int redFouls;
+        int blueFouls;
+        int redPlus1;
+        int redPlus2;
+        int redPlus4;
+        int bluePlus1;
+        int bluePlus2;
+        int bluePlus4;
+        int redRoundScore;
+        int blueRoundScore;
+        int redRoundFouls;
+        int blueRoundFouls;
+        int redRoundPlus1;
+        int redRoundPlus2;
+        int redRoundPlus4;
+        int blueRoundPlus1;
+        int blueRoundPlus2;
+        int blueRoundPlus4;
+        boolean completed;
+        final List<SparringRoundView> rounds = new ArrayList<>();
+        final long[] lastPressNanos = new long[MAX_SPARRING_REFEREES * 2 * 3];
+        final List<List<PressMark>> pendingPresses = new ArrayList<>();
+
+        SparringState() {
+            for (int i = 0; i < 2 * 3; i++) {
+                pendingPresses.add(new ArrayList<>());
+            }
+        }
+    }
+
     private static final class Session {
         final int judgeId;
         String token;
@@ -178,6 +381,7 @@ public final class HostHttpServer {
     private String contestantUnit = "";
     private String contestantEvent = "";
     private long durationMs = DEFAULT_DURATION_MS;
+    private final SparringState sparring = new SparringState();
 
     public HostHttpServer(int preferredPort, Map<String, Resource> resources, Listener listener) {
         this.preferredPort = preferredPort > 0 ? preferredPort : DEFAULT_PORT;
@@ -317,6 +521,315 @@ public final class HostHttpServer {
         return resetRound();
     }
 
+    public SparringSnapshot configureSparringMatch(SparringConfig config) {
+        synchronized (lock) {
+            SparringConfig c = config == null ? new SparringConfig() : config;
+            synchronized (sparring) {
+                sparring.phase = "ready";
+                sparring.winnerSide = "";
+                sparring.endReason = "";
+                sparring.scoringSystem = "total";
+                sparring.ruleMode = "noHead";
+                sparring.weightClass = safeText(c.weightClass);
+                sparring.stage = safeText(c.stage);
+                sparring.redName = safeText(c.redName);
+                sparring.redUnit = safeText(c.redUnit);
+                sparring.blueName = safeText(c.blueName);
+                sparring.blueUnit = safeText(c.blueUnit);
+                sparring.matchNumber = Math.max(1, c.matchNumber);
+                sparring.currentRound = Math.max(1, Math.min(c.totalRounds, c.initialRound));
+                sparring.totalRounds = Math.max(1, Math.min(15, c.totalRounds));
+                sparring.foulLimit = Math.max(1, Math.min(99, c.foulLimit));
+                sparring.roundDurationMs = Math.max(1_000L, Math.min(5_999_000L, c.roundDurationMs));
+                sparring.restDurationMs = Math.max(0L, Math.min(5_999_000L, c.restDurationMs));
+                sparring.remainingMs = sparring.roundDurationMs;
+                sparring.redScore = Math.max(0, c.redScore);
+                sparring.blueScore = Math.max(0, c.blueScore);
+                sparring.redFouls = Math.max(0, c.redFouls);
+                sparring.blueFouls = Math.max(0, c.blueFouls);
+                sparring.redPlus1 = Math.max(0, c.redPlus1);
+                sparring.redPlus2 = Math.max(0, c.redPlus2);
+                sparring.redPlus4 = Math.max(0, c.redPlus4);
+                sparring.bluePlus1 = Math.max(0, c.bluePlus1);
+                sparring.bluePlus2 = Math.max(0, c.bluePlus2);
+                sparring.bluePlus4 = Math.max(0, c.bluePlus4);
+                clearRoundAccumulatorsLocked();
+                sparring.redRoundScore = Math.max(0, c.redRoundScore);
+                sparring.blueRoundScore = Math.max(0, c.blueRoundScore);
+                sparring.redRoundFouls = Math.max(0, c.redRoundFouls);
+                sparring.blueRoundFouls = Math.max(0, c.blueRoundFouls);
+                sparring.redRoundPlus1 = Math.max(0, c.redRoundPlus1);
+                sparring.redRoundPlus2 = Math.max(0, c.redRoundPlus2);
+                sparring.redRoundPlus4 = Math.max(0, c.redRoundPlus4);
+                sparring.blueRoundPlus1 = Math.max(0, c.blueRoundPlus1);
+                sparring.blueRoundPlus2 = Math.max(0, c.blueRoundPlus2);
+                sparring.blueRoundPlus4 = Math.max(0, c.blueRoundPlus4);
+                clearPressWindowsLocked();
+                sparring.rounds.clear();
+                if (c.previousRounds != null) {
+                    sparring.rounds.addAll(c.previousRounds);
+                }
+                sparring.completed = false;
+                notifySparringLocked();
+            }
+            return new SparringSnapshot(sparring, connectedSparringRefereesLocked());
+        }
+    }
+
+    public SparringSnapshot updateSparringClock(String phase, int currentRound, long remainingMs) {
+        synchronized (lock) {
+            synchronized (sparring) {
+                if (phase != null) {
+                    sparring.phase = phase;
+                }
+                sparring.currentRound = Math.max(1, Math.min(sparring.totalRounds, currentRound));
+                sparring.remainingMs = Math.max(0L, remainingMs);
+            }
+            return new SparringSnapshot(sparring, connectedSparringRefereesLocked());
+        }
+    }
+
+    public SparringSnapshot finishSparringRound() {
+        synchronized (lock) {
+            synchronized (sparring) {
+                sparring.rounds.add(new SparringRoundView(sparring.currentRound,
+                        sparring.redRoundScore, sparring.blueRoundScore,
+                        sparring.redRoundFouls, sparring.blueRoundFouls,
+                        sparring.redRoundPlus1, sparring.redRoundPlus2, sparring.redRoundPlus4,
+                        sparring.blueRoundPlus1, sparring.blueRoundPlus2, sparring.blueRoundPlus4));
+                clearRoundAccumulatorsLocked();
+                clearPressWindowsLocked();
+                notifySparringLocked();
+            }
+            return new SparringSnapshot(sparring, connectedSparringRefereesLocked());
+        }
+    }
+
+    public SparringSnapshot startNextSparringRound() {
+        synchronized (lock) {
+            synchronized (sparring) {
+                sparring.currentRound = Math.min(sparring.totalRounds, sparring.currentRound + 1);
+                sparring.phase = "ready";
+                sparring.remainingMs = sparring.roundDurationMs;
+                sparring.winnerSide = "";
+                sparring.endReason = "";
+                clearRoundAccumulatorsLocked();
+                clearPressWindowsLocked();
+                notifySparringLocked();
+            }
+            return new SparringSnapshot(sparring, connectedSparringRefereesLocked());
+        }
+    }
+
+    public SparringSnapshot resetSparring(String scope) {
+        synchronized (lock) {
+            synchronized (sparring) {
+                if ("round".equals(scope)) {
+                    sparring.redScore = Math.max(0, sparring.redScore - sparring.redRoundScore);
+                    sparring.blueScore = Math.max(0, sparring.blueScore - sparring.blueRoundScore);
+                    sparring.redFouls = Math.max(0, sparring.redFouls - sparring.redRoundFouls);
+                    sparring.blueFouls = Math.max(0, sparring.blueFouls - sparring.blueRoundFouls);
+                    sparring.redPlus1 = Math.max(0, sparring.redPlus1 - sparring.redRoundPlus1);
+                    sparring.redPlus2 = Math.max(0, sparring.redPlus2 - sparring.redRoundPlus2);
+                    sparring.redPlus4 = Math.max(0, sparring.redPlus4 - sparring.redRoundPlus4);
+                    sparring.bluePlus1 = Math.max(0, sparring.bluePlus1 - sparring.blueRoundPlus1);
+                    sparring.bluePlus2 = Math.max(0, sparring.bluePlus2 - sparring.blueRoundPlus2);
+                    sparring.bluePlus4 = Math.max(0, sparring.bluePlus4 - sparring.blueRoundPlus4);
+                } else {
+                    sparring.currentRound = 1;
+                    sparring.redScore = 0;
+                    sparring.blueScore = 0;
+                    sparring.redFouls = 0;
+                    sparring.blueFouls = 0;
+                    sparring.redPlus1 = 0;
+                    sparring.redPlus2 = 0;
+                    sparring.redPlus4 = 0;
+                    sparring.bluePlus1 = 0;
+                    sparring.bluePlus2 = 0;
+                    sparring.bluePlus4 = 0;
+                    sparring.rounds.clear();
+                }
+                clearRoundAccumulatorsLocked();
+                clearPressWindowsLocked();
+                sparring.phase = "ready";
+                sparring.remainingMs = sparring.roundDurationMs;
+                sparring.winnerSide = "";
+                sparring.endReason = "";
+                sparring.completed = false;
+                notifySparringLocked();
+            }
+            return new SparringSnapshot(sparring, connectedSparringRefereesLocked());
+        }
+    }
+
+    public SparringSnapshot endSparringMatch(String winnerSide, String endReason) {
+        synchronized (lock) {
+            synchronized (sparring) {
+                appendCurrentRoundIfMissingLocked();
+                sparring.phase = "ended";
+                sparring.winnerSide = "red".equals(winnerSide) ? "red" : "blue";
+                sparring.endReason = safeText(endReason);
+                sparring.completed = true;
+                clearPressWindowsLocked();
+                notifySparringLocked();
+            }
+            return new SparringSnapshot(sparring, connectedSparringRefereesLocked());
+        }
+    }
+
+    public SparringSnapshot addSparringFoul(String side) {
+        synchronized (lock) {
+            synchronized (sparring) {
+                boolean red = "red".equals(side);
+                if (!"running".equals(sparring.phase) && !"paused".equals(sparring.phase)) {
+                    return new SparringSnapshot(sparring, connectedSparringRefereesLocked());
+                }
+                if (red) {
+                    sparring.redFouls++;
+                    sparring.redRoundFouls++;
+                    sparring.blueScore++;
+                    sparring.blueRoundScore++;
+                    if (sparring.redFouls >= sparring.foulLimit) {
+                        appendCurrentRoundIfMissingLocked();
+                        sparring.phase = "ended";
+                        sparring.winnerSide = "blue";
+                        sparring.endReason = "foul_limit";
+                        sparring.completed = true;
+                    }
+                } else {
+                    sparring.blueFouls++;
+                    sparring.blueRoundFouls++;
+                    sparring.redScore++;
+                    sparring.redRoundScore++;
+                    if (sparring.blueFouls >= sparring.foulLimit) {
+                        appendCurrentRoundIfMissingLocked();
+                        sparring.phase = "ended";
+                        sparring.winnerSide = "red";
+                        sparring.endReason = "foul_limit";
+                        sparring.completed = true;
+                    }
+                }
+                clearPressWindowsLocked();
+                notifySparringLocked();
+            }
+            return new SparringSnapshot(sparring, connectedSparringRefereesLocked());
+        }
+    }
+
+    public SparringSnapshot getSparringSnapshot() {
+        synchronized (lock) {
+            synchronized (sparring) {
+                return new SparringSnapshot(sparring, connectedSparringRefereesLocked());
+            }
+        }
+    }
+
+    private int maxRefereesForModeLocked() {
+        return "sparring".equals(mode) ? MAX_SPARRING_REFEREES : MAX_REFEREES;
+    }
+
+    private int connectedSparringRefereesLocked() {
+        int count = 0;
+        for (int i = 0; i < MAX_SPARRING_REFEREES; i++) {
+            if (sessions[i] != null && sessions[i].connected) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private void appendCurrentRoundIfMissingLocked() {
+        boolean present = false;
+        for (SparringRoundView round : sparring.rounds) {
+            if (round.roundNumber == sparring.currentRound) {
+                present = true;
+                break;
+            }
+        }
+        if (!present) {
+            sparring.rounds.add(new SparringRoundView(sparring.currentRound,
+                    sparring.redRoundScore, sparring.blueRoundScore,
+                    sparring.redRoundFouls, sparring.blueRoundFouls,
+                    sparring.redRoundPlus1, sparring.redRoundPlus2, sparring.redRoundPlus4,
+                    sparring.blueRoundPlus1, sparring.blueRoundPlus2, sparring.blueRoundPlus4));
+        }
+        clearRoundAccumulatorsLocked();
+    }
+
+    private void clearRoundAccumulatorsLocked() {
+        sparring.redRoundScore = 0;
+        sparring.blueRoundScore = 0;
+        sparring.redRoundFouls = 0;
+        sparring.blueRoundFouls = 0;
+        sparring.redRoundPlus1 = 0;
+        sparring.redRoundPlus2 = 0;
+        sparring.redRoundPlus4 = 0;
+        sparring.blueRoundPlus1 = 0;
+        sparring.blueRoundPlus2 = 0;
+        sparring.blueRoundPlus4 = 0;
+    }
+
+    private void clearPressWindowsLocked() {
+        for (List<PressMark> pending : sparring.pendingPresses) {
+            pending.clear();
+        }
+        for (int i = 0; i < sparring.lastPressNanos.length; i++) {
+            sparring.lastPressNanos[i] = 0L;
+        }
+    }
+
+    private void notifySparringLocked() {
+        if (listener != null) {
+            listener.onSparringChanged(new SparringSnapshot(sparring, connectedSparringRefereesLocked()));
+        }
+    }
+
+    private static int pointIndexFor(int points) {
+        return points == 4 ? 0 : (points == 2 ? 1 : 2);
+    }
+
+    private String sparringStateJsonLocked(Session viewer) {
+        if (!"sparring".equals(mode)) {
+            return "null";
+        }
+        SparringSnapshot s = new SparringSnapshot(sparring, connectedSparringRefereesLocked());
+        StringBuilder json = new StringBuilder();
+        json.append('{')
+                .append("\"phase\":").append(Json.quote(s.phase))
+                .append(",\"winnerSide\":").append(Json.quote(s.winnerSide))
+                .append(",\"endReason\":").append(Json.quote(s.endReason))
+                .append(",\"scoringSystem\":").append(Json.quote(s.scoringSystem))
+                .append(",\"ruleMode\":").append(Json.quote(s.ruleMode))
+                .append(",\"weightClass\":").append(Json.quote(s.weightClass))
+                .append(",\"stage\":").append(Json.quote(s.stage))
+                .append(",\"redName\":").append(Json.quote(s.redName))
+                .append(",\"redUnit\":").append(Json.quote(s.redUnit))
+                .append(",\"blueName\":").append(Json.quote(s.blueName))
+                .append(",\"blueUnit\":").append(Json.quote(s.blueUnit))
+                .append(",\"currentRound\":").append(s.currentRound)
+                .append(",\"totalRounds\":").append(s.totalRounds)
+                .append(",\"foulLimit\":").append(s.foulLimit)
+                .append(",\"remainingMs\":").append(s.remainingMs)
+                .append(",\"roundDurationMs\":").append(s.roundDurationMs)
+                .append(",\"restDurationMs\":").append(s.restDurationMs)
+                .append(",\"redScore\":").append(s.redScore)
+                .append(",\"blueScore\":").append(s.blueScore)
+                .append(",\"redFouls\":").append(s.redFouls)
+                .append(",\"blueFouls\":").append(s.blueFouls)
+                .append(",\"redPlus1\":").append(s.redPlus1)
+                .append(",\"redPlus2\":").append(s.redPlus2)
+                .append(",\"redPlus4\":").append(s.redPlus4)
+                .append(",\"bluePlus1\":").append(s.bluePlus1)
+                .append(",\"bluePlus2\":").append(s.bluePlus2)
+                .append(",\"bluePlus4\":").append(s.bluePlus4)
+                .append(",\"refereeCount\":").append(s.refereeCount)
+                .append(",\"maxReferees\":").append(s.maxReferees)
+                .append(",\"canScore\":").append(s.canScore)
+                .append(",\"eligible\":").append(viewer.judgeId <= MAX_SPARRING_REFEREES)
+                .append('}');
+        return json.toString();
+    }
+
     private ServerSocket bindAvailableSocket() throws IOException {
         IOException lastError = null;
         for (int offset = 0; offset <= 10; offset++) {
@@ -407,12 +920,23 @@ public final class HostHttpServer {
             }
             return handleSubmit(request);
         }
+        if ("/api/sparring/press".equals(request.path)) {
+            if (!"POST".equals(request.method)) {
+                return jsonError(405, "METHOD_NOT_ALLOWED", "请使用 POST");
+            }
+            return handleSparringPress(request);
+        }
         if (!"GET".equals(request.method) && !"HEAD".equals(request.method)) {
             return jsonError(405, "METHOD_NOT_ALLOWED", "不支持的请求方法");
         }
-        String resourcePath = "/".equals(request.path) || "/index.html".equals(request.path)
-                ? "/referee.html"
-                : request.path;
+        String resourcePath;
+        if ("/".equals(request.path) || "/index.html".equals(request.path)) {
+            resourcePath = "/referee.html";
+        } else if ("/sparring".equals(request.path) || "/sparring.html".equals(request.path)) {
+            resourcePath = "/sparring.html";
+        } else {
+            resourcePath = request.path;
+        }
         if ("/favicon.ico".equals(resourcePath)) {
             return new Response(204, "image/x-icon", new byte[0]);
         }
@@ -439,9 +963,10 @@ public final class HostHttpServer {
             boolean changed = false;
             Session session = findByTokenLocked(token);
             if (session == null) {
-                session = allocateSessionLocked(token, now);
+                int limit = maxRefereesForModeLocked();
+                session = allocateSessionLocked(token, now, limit);
                 if (session == null) {
-                    return jsonError(409, "FULL", "裁判席位已满（最多 7 位），请等待空位");
+                    return jsonError(409, "FULL", "裁判席位已满（本场最多 " + limit + " 位）");
                 }
                 changed = true;
             } else {
@@ -501,6 +1026,9 @@ public final class HostHttpServer {
             return jsonError(400, "INVALID_SCORE", "分数超出允许范围");
         }
         synchronized (lock) {
+            if ("sparring".equals(mode)) {
+                return jsonError(409, "WRONG_MODE", "当前为竞技比赛，请使用竞技计分按键");
+            }
             long now = System.nanoTime();
             Session session = findByTokenLocked(token);
             if (session == null) {
@@ -531,6 +1059,119 @@ public final class HostHttpServer {
             notifyLocked();
             return judgeStateResponseLocked(200, session, null);
         }
+    }
+
+    private Response handleSparringPress(Request request) {
+        Map<String, Object> body;
+        try {
+            body = Json.parseObject(new String(request.body, StandardCharsets.UTF_8));
+        } catch (IllegalArgumentException e) {
+            return jsonError(400, "BAD_JSON", "请求内容不是有效的 JSON");
+        }
+        String token = validToken(Json.asString(body.get("token")));
+        String side = Json.asString(body.get("side"));
+        Long pointsLong = Json.asLong(body.get("points"));
+        if (token == null) {
+            return jsonError(400, "INVALID_TOKEN", "裁判设备标识无效");
+        }
+        if (!"red".equals(side) && !"blue".equals(side)) {
+            return jsonError(400, "INVALID_SIDE", "得分方无效");
+        }
+        if (pointsLong == null || (pointsLong != 1 && pointsLong != 2 && pointsLong != 4)) {
+            return jsonError(400, "INVALID_POINTS", "竞技按键分值无效");
+        }
+        final int points = pointsLong.intValue();
+        final int sideIndex = "red".equals(side) ? 0 : 1;
+        final int pointIndex = pointIndexFor(points);
+
+        synchronized (lock) {
+            if (!"sparring".equals(mode)) {
+                return jsonError(409, "WRONG_MODE", "主机当前不在竞技比赛");
+            }
+            Session session = findByTokenLocked(token);
+            if (session == null) {
+                return jsonError(404, "NOT_JOINED", "尚未加入主机，请重新连接");
+            }
+            boolean becameConnected = !session.connected;
+            session.connected = true;
+            session.lastSeenNanos = System.nanoTime();
+            if (becameConnected) {
+                notifySparringLocked();
+            }
+            if (session.judgeId > MAX_SPARRING_REFEREES) {
+                return sparringPressResponseLocked(403, session, false, false, "NOT_ELIGIBLE",
+                        "当前竞技比赛仅支持 J1–J3 上场");
+            }
+            synchronized (sparring) {
+                if (!"running".equals(sparring.phase)) {
+                    return sparringPressResponseLocked(409, session, false, false, "SP_LOCKED",
+                            "当前不是比赛进行阶段，评分按键已锁定");
+                }
+                long now = System.nanoTime();
+                int cooldownKey = (session.judgeId - 1) * 6 + sideIndex * 3 + pointIndex;
+                if (sparring.lastPressNanos[cooldownKey] > 0L
+                        && now - sparring.lastPressNanos[cooldownKey] < 500_000_000L) {
+                    return sparringPressResponseLocked(409, session, false, false, "COOLDOWN",
+                            "该按钮正在冷却（0.5秒）");
+                }
+                sparring.lastPressNanos[cooldownKey] = now;
+
+                List<PressMark> pending = sparring.pendingPresses.get(sideIndex * 3 + pointIndex);
+                for (int i = pending.size() - 1; i >= 0; i--) {
+                    if (now - pending.get(i).timestampNanos > 500_000_000L
+                            || pending.get(i).judgeId == session.judgeId) {
+                        pending.remove(i);
+                    }
+                }
+                pending.add(new PressMark(session.judgeId, now));
+                boolean awarded = pending.size() >= 2;
+                if (awarded) {
+                    if (sideIndex == 0) {
+                        sparring.redScore += points;
+                        sparring.redRoundScore += points;
+                        if (points == 1) {
+                            sparring.redPlus1++;
+                            sparring.redRoundPlus1++;
+                        } else if (points == 2) {
+                            sparring.redPlus2++;
+                            sparring.redRoundPlus2++;
+                        } else {
+                            sparring.redPlus4++;
+                            sparring.redRoundPlus4++;
+                        }
+                    } else {
+                        sparring.blueScore += points;
+                        sparring.blueRoundScore += points;
+                        if (points == 1) {
+                            sparring.bluePlus1++;
+                            sparring.blueRoundPlus1++;
+                        } else if (points == 2) {
+                            sparring.bluePlus2++;
+                            sparring.blueRoundPlus2++;
+                        } else {
+                            sparring.bluePlus4++;
+                            sparring.blueRoundPlus4++;
+                        }
+                    }
+                    pending.clear();
+                    notifySparringLocked();
+                }
+                return sparringPressResponseLocked(200, session, true, awarded, null, null);
+            }
+        }
+    }
+
+    private Response sparringPressResponseLocked(int status, Session viewer, boolean accepted,
+                                                  boolean awarded, String code, String message) {
+        StringBuilder json = new StringBuilder();
+        json.append("{\"ok\":").append(code == null).append(",\"accepted\":").append(accepted)
+                .append(",\"awarded\":").append(awarded);
+        if (code != null) {
+            json.append(",\"code\":").append(Json.quote(code))
+                    .append(",\"message\":").append(Json.quote(message));
+        }
+        json.append(",\"state\":").append(judgeStateJsonLocked(viewer)).append('}');
+        return jsonResponse(status, json.toString());
     }
 
     private Response judgeStateResponseLocked(int status, Session viewer, String ignored) {
@@ -571,6 +1212,7 @@ public final class HostHttpServer {
                 + ",\"onlineCount\":" + onlineCount
                 + ",\"submittedCount\":" + submittedCount
                 + ",\"allOnlineSubmitted\":" + allOnline
+                + ",\"sparring\":" + sparringStateJsonLocked(viewer)
                 + "}";
     }
 
@@ -583,8 +1225,8 @@ public final class HostHttpServer {
         return null;
     }
 
-    private Session allocateSessionLocked(String token, long now) {
-        for (int i = 0; i < sessions.length; i++) {
+    private Session allocateSessionLocked(String token, long now, int limit) {
+        for (int i = 0; i < limit; i++) {
             if (sessions[i] == null) {
                 Session created = new Session(i + 1, token, now);
                 sessions[i] = created;
@@ -594,7 +1236,7 @@ public final class HostHttpServer {
 
         int victimIndex = -1;
         Session victim = null;
-        for (int i = 0; i < sessions.length; i++) {
+        for (int i = 0; i < limit; i++) {
             Session candidate = sessions[i];
             if (candidate == null || candidate.connected) {
                 continue;

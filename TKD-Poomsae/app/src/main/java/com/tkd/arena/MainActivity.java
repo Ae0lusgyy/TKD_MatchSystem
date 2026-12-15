@@ -49,6 +49,7 @@ import android.widget.Toast;
 import com.tkd.arena.core.HostHttpServer;
 import com.tkd.arena.core.HostHttpServer.JudgeView;
 import com.tkd.arena.core.HostHttpServer.Snapshot;
+import com.tkd.arena.core.HostHttpServer.SparringSnapshot;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -164,7 +165,8 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
     private FrameLayout rootContainer;
     private LinearLayout homePage;
     private LinearLayout deskPage;
-    private LinearLayout sparringPage;
+    private View sparringPage;
+    private SparringHostController sparringController;
     private LinearLayout competitionList;
     private TextView tvHomeIp;
     private TextView tvHomeCount;
@@ -261,6 +263,10 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
         super.onResume();
         applyImmersiveMode();
         renderHostAddress();
+        if (sparringController != null && sparringPage != null
+                && sparringPage.getVisibility() == View.VISIBLE) {
+            sparringController.setVisible(true);
+        }
     }
 
     @Override
@@ -275,12 +281,18 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
         if (running) {
             pauseTimer();
         }
+        if (sparringController != null) {
+            sparringController.setVisible(false);
+        }
     }
 
     @Override
     protected void onDestroy() {
         destroyed = true;
         uiHandler.removeCallbacksAndMessages(null);
+        if (sparringController != null) {
+            sparringController.destroy();
+        }
         if (server != null) {
             server.stop();
         }
@@ -319,6 +331,25 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
         runOnUiThread(() -> {
             if (!destroyed) {
                 applySnapshot(newSnapshot, true);
+                if (sparringController != null) {
+                    if ("sparring".equals(newSnapshot.mode) && server != null) {
+                        sparringController.onServerChanged(server.getSparringSnapshot());
+                    } else {
+                        sparringController.updateLegacyPresence(newSnapshot.connectedCount, newSnapshot.mode);
+                    }
+                }
+            }
+        });
+    }
+
+    @Override
+    public void onSparringChanged(final SparringSnapshot newSnapshot) {
+        if (destroyed || sparringController == null) {
+            return;
+        }
+        runOnUiThread(() -> {
+            if (!destroyed) {
+                sparringController.onServerChanged(newSnapshot);
             }
         });
     }
@@ -350,7 +381,19 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
         rootContainer.addView(deskPage, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        sparringPage = (LinearLayout) buildSparringPage();
+        sparringController = new SparringHostController(this, competitionStore,
+                new SparringHostController.Callbacks() {
+                    @Override
+                    public void onGoHome() {
+                        showHomeScreen();
+                    }
+
+                    @Override
+                    public void onOpenManagement(Competition competition) {
+                        showMatchManagementDialog(competition.id);
+                    }
+                });
+        sparringPage = sparringController.getPage();
         sparringPage.setVisibility(View.GONE);
         rootContainer.addView(sparringPage, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -1099,8 +1142,11 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
         if (running) {
             pauseTimer();
         }
-        if (currentCompetition != null) {
+        if (currentCompetition != null && !currentCompetition.isSparring()) {
             saveDraft();
+        }
+        if (sparringController != null) {
+            sparringController.setVisible(false);
         }
         currentCompetition = null;
         if (server != null) {
@@ -1180,6 +1226,10 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
         if (competition == null) {
             return;
         }
+        if (competition.isSparring()) {
+            enterSparringMatch(competition, -1);
+            return;
+        }
         hideScoreOverlay();
         if (running) {
             pauseTimer();
@@ -1190,31 +1240,127 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
             adoptScheduleEntryIfBlank(competition);
         }
         currentCompetition = competition;
-        if (competition.isSparring()) {
-            tvSparringCompetitionName.setText(competition.name);
-            tvSparringCompetitionMeta.setText("竞技 · " + competition.date + " · " + competition.location);
-            homePage.setVisibility(View.GONE);
-            deskPage.setVisibility(View.GONE);
-            sparringPage.setVisibility(View.VISIBLE);
-            if (server != null) {
-                server.updateContestant("", "", "");
-                server.setMode("sparring");
-            }
-        } else {
-            tvDeskCompetitionName.setText(competition.name);
-            tvDeskCompetitionMeta.setText("品势 · " + competition.date + " · " + competition.location);
-            homePage.setVisibility(View.GONE);
-            sparringPage.setVisibility(View.GONE);
-            deskPage.setVisibility(View.VISIBLE);
-            syncDraftToServer();
-            if (server != null) {
-                server.setDurationMs(durationMs);
-                server.setMode("poomsae");
-            }
-            renderTimer();
-            renderControls();
+        tvDeskCompetitionName.setText(competition.name);
+        tvDeskCompetitionMeta.setText("品势 · " + competition.date + " · " + competition.location);
+        homePage.setVisibility(View.GONE);
+        sparringPage.setVisibility(View.GONE);
+        deskPage.setVisibility(View.VISIBLE);
+        if (sparringController != null) {
+            sparringController.setVisible(false);
         }
+        syncDraftToServer();
+        if (server != null) {
+            server.setDurationMs(durationMs);
+            server.setMode("poomsae");
+        }
+        renderTimer();
+        renderControls();
         applyImmersiveMode();
+    }
+
+    private void enterCompetitionAt(Competition competition, int matchNumber) {
+        if (competition == null) {
+            return;
+        }
+        if (competition.isSparring()) {
+            enterSparringMatch(competition, matchNumber);
+        } else {
+            enterPoomsaeMatch(competition, matchNumber);
+        }
+    }
+
+    private void enterSparringMatch(Competition competition, int requestedMatchNumber) {
+        hideScoreOverlay();
+        if (running) {
+            pauseTimer();
+        }
+        if (sparringController != null) {
+            sparringController.setVisible(false);
+        }
+        currentCompetition = competition;
+        homePage.setVisibility(View.GONE);
+        deskPage.setVisibility(View.GONE);
+        sparringPage.setVisibility(View.VISIBLE);
+        if (sparringController != null) {
+            sparringController.openMatch(competition, requestedMatchNumber);
+            currentMatchNumber = sparringController.getCurrentMatchNumber();
+            sparringController.setVisible(true);
+        }
+        if (server != null) {
+            server.setMode("sparring");
+        }
+        renderControls();
+        applyImmersiveMode();
+    }
+
+    private void enterPoomsaeMatch(Competition competition, int matchNumber) {
+        hideScoreOverlay();
+        if (running) {
+            pauseTimer();
+        }
+        if (sparringController != null) {
+            sparringController.setVisible(false);
+        }
+        if (matchNumber > 0) {
+            preparePoomsaeMatchContext(competition, matchNumber);
+        } else if (loadedCompetitionId != competition.id) {
+            prepareCompetitionContext(competition);
+        } else {
+            adoptScheduleEntryIfBlank(competition);
+        }
+        currentCompetition = competition;
+        tvDeskCompetitionName.setText(competition.name);
+        tvDeskCompetitionMeta.setText("品势 · " + competition.date + " · " + competition.location);
+        homePage.setVisibility(View.GONE);
+        sparringPage.setVisibility(View.GONE);
+        deskPage.setVisibility(View.VISIBLE);
+        syncDraftToServer();
+        if (server != null) {
+            server.setDurationMs(durationMs);
+            server.setMode("poomsae");
+        }
+        renderTimer();
+        renderControls();
+        applyImmersiveMode();
+    }
+
+    private void preparePoomsaeMatchContext(Competition competition, int matchNumber) {
+        pauseTimer();
+        hideScoreOverlay();
+        loadedCompetitionId = competition.id;
+        currentMatchNumber = Math.max(1, matchNumber);
+        loadingDraft = true;
+        ContestRecord record = competitionStore.findRecord(competition, currentMatchNumber);
+        ScheduleEntry scheduled = competitionStore.findScheduleEntry(competition, currentMatchNumber);
+        if (record != null) {
+            etName.setText(record.name);
+            etUnit.setText(record.unit);
+            etEvent.setText(record.event);
+            durationMs = record.durationMs;
+        } else if (scheduled != null) {
+            etName.setText(scheduled.name);
+            etUnit.setText(scheduled.unit);
+            etEvent.setText(scheduled.event);
+            durationMs = HostHttpServer.DEFAULT_DURATION_MS;
+        } else {
+            etName.setText("");
+            etUnit.setText("");
+            etEvent.setText("");
+            durationMs = HostHttpServer.DEFAULT_DURATION_MS;
+        }
+        if (durationMs < 1_000L || durationMs > 5_999_000L) {
+            durationMs = HostHttpServer.DEFAULT_DURATION_MS;
+        }
+        remainingMs = durationMs;
+        etDuration.setText(formatCountdown(durationMs));
+        loadingDraft = false;
+        lastTimerText = "";
+        lastTimerStatus = "";
+        if (server != null) {
+            server.resetRound(currentMatchNumber);
+            server.setDurationMs(durationMs);
+        }
+        saveDraft();
     }
 
     private void adoptScheduleEntryIfBlank(Competition competition) {
@@ -1246,6 +1392,14 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
         saveDraft();
     }
 
+    private int totalRecords(Competition competition) {
+        return competition == null ? 0 : competition.records.size() + competition.sparringRecords.size();
+    }
+
+    private boolean hasRecords(Competition competition) {
+        return totalRecords(competition) > 0;
+    }
+
     private void renderHome() {
         if (competitionList == null || competitionStore == null) {
             return;
@@ -1253,7 +1407,7 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
         List<Competition> competitions = competitionStore.load();
         int totalRecords = 0;
         for (Competition competition : competitions) {
-            totalRecords += competition.records.size();
+            totalRecords += totalRecords(competition);
         }
         tvHomeCompetitionStat.setText(String.valueOf(competitions.size()));
         tvHomeRecordStat.setText(String.valueOf(totalRecords));
@@ -1316,17 +1470,17 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
         content.addView(meta);
         int pendingMatches = 0;
         for (ScheduleEntry entry : competition.schedule) {
-            if (competitionStore.findRecord(competition, entry.matchNumber) == null) {
+            if (!competitionStore.isCompleted(competition, entry.matchNumber)) {
                 pendingMatches++;
             }
         }
         ScheduleEntry nextPending = competitionStore.findNextPending(competition);
         String cardStats;
         if (nextPending != null) {
-            cardStats = competition.records.size() + " 场成绩  ·  " + pendingMatches
+            cardStats = totalRecords(competition) + " 场成绩  ·  " + pendingMatches
                     + " 场待赛  ·  下一场 " + formatMatchNumber(nextPending.matchNumber);
         } else {
-            cardStats = competition.records.size() + " 场成绩  ·  下一场 场次 "
+            cardStats = totalRecords(competition) + " 场成绩  ·  下一场 场次 "
                     + formatMatchNumber(competition.nextMatchNumber);
         }
         TextView stats = text(cardStats, 9, COLOR_GOLD, true);
@@ -1371,7 +1525,16 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
         resources.put("/assets/referee.js", new HostHttpServer.Resource(js, "application/javascript; charset=utf-8"));
         resources.put("/referee.css", new HostHttpServer.Resource(css, "text/css; charset=utf-8"));
         resources.put("/referee.js", new HostHttpServer.Resource(js, "application/javascript; charset=utf-8"));
+        String sparHtml = readAsset("sparring.html");
+        String sparCss = readAsset("sparring.css");
+        String sparJs = readAsset("sparring.js");
+        resources.put("/sparring.html", new HostHttpServer.Resource(sparHtml, "text/html; charset=utf-8"));
+        resources.put("/assets/sparring.css", new HostHttpServer.Resource(sparCss, "text/css; charset=utf-8"));
+        resources.put("/assets/sparring.js", new HostHttpServer.Resource(sparJs, "application/javascript; charset=utf-8"));
         server = new HostHttpServer(HostHttpServer.DEFAULT_PORT, resources, this);
+        if (sparringController != null) {
+            sparringController.setServer(server);
+        }
         server.setMode("idle");
         server.updateContestant("", "", "");
         server.setDurationMs(HostHttpServer.DEFAULT_DURATION_MS);
@@ -1436,6 +1599,9 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
         applyHostAddress(tvIp, textValue, color);
         applyHostAddress(tvHomeIp, textValue, color);
         applyHostAddress(tvSparringIp, textValue, color);
+        if (sparringController != null) {
+            sparringController.updateHostAddress(textValue, color);
+        }
     }
 
     private void applyHostAddress(TextView view, String value, int color) {
@@ -1479,7 +1645,7 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
             Toast.makeText(this, "比赛不存在", Toast.LENGTH_SHORT).show();
             return;
         }
-        if (competition.records.isEmpty()) {
+        if (!hasRecords(competition)) {
             Toast.makeText(this, "该比赛暂无已保存成绩，请先完成至少一场", Toast.LENGTH_SHORT).show();
             return;
         }
@@ -1498,10 +1664,12 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
 
     private void startTemplateExport(long competitionId) {
         pendingTemplateCompetitionId = competitionId;
+        Competition target = competitionStore.findById(competitionId);
         Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType(ExcelService.XLSX_MIME);
-        intent.putExtra(Intent.EXTRA_TITLE, ExcelService.TEMPLATE_FILE_NAME);
+        intent.putExtra(Intent.EXTRA_TITLE, target != null && target.isSparring()
+                ? ExcelService.SPARRING_TEMPLATE_FILE_NAME : ExcelService.TEMPLATE_FILE_NAME);
         try {
             startActivityForResult(intent, REQUEST_EXPORT_TEMPLATE);
         } catch (Exception e) {
@@ -1536,8 +1704,14 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
         fileExecutor.execute(() -> {
             try {
                 byte[] bytes = readUriBytes(uri);
-                ExcelService.RosterParseResult parsed = ExcelService.parseRoster(bytes);
-                runOnUiThread(() -> confirmOrApplyRosterImport(competitionId, parsed));
+                Competition target = competitionStore.findById(competitionId);
+                if (target != null && target.isSparring()) {
+                    ExcelService.SparringParseResult parsed = ExcelService.parseSparringRoster(bytes);
+                    runOnUiThread(() -> confirmOrApplySparringImport(competitionId, parsed));
+                } else {
+                    ExcelService.RosterParseResult parsed = ExcelService.parseRoster(bytes);
+                    runOnUiThread(() -> confirmOrApplyRosterImport(competitionId, parsed));
+                }
             } catch (Exception e) {
                 String message = e.getMessage() == null ? "Excel 名单读取失败" : e.getMessage();
                 runOnUiThread(() -> Toast.makeText(MainActivity.this,
@@ -1555,7 +1729,7 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
         }
         int pendingCount = 0;
         for (ScheduleEntry entry : competition.schedule) {
-            if (competitionStore.findRecord(competition, entry.matchNumber) == null) {
+            if (!competitionStore.isCompleted(competition, entry.matchNumber)) {
                 pendingCount++;
             }
         }
@@ -1599,6 +1773,54 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
         showMatchManagementDialog(competitionId);
     }
 
+    private void confirmOrApplySparringImport(long competitionId, ExcelService.SparringParseResult parsed) {
+        Competition competition = competitionStore.findById(competitionId);
+        if (competition == null) {
+            Toast.makeText(this, "比赛不存在，无法导入对阵名单", Toast.LENGTH_SHORT).show();
+            renderHome();
+            return;
+        }
+        int pendingCount = 0;
+        for (ScheduleEntry entry : competition.schedule) {
+            if (!competitionStore.isCompleted(competition, entry.matchNumber)) {
+                pendingCount++;
+            }
+        }
+        if (pendingCount == 0) {
+            applySparringImport(competitionId, parsed, false);
+            return;
+        }
+        final int existingPending = pendingCount;
+        new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                .setTitle("导入方式")
+                .setMessage("“" + competition.name + "”已有 " + existingPending
+                        + " 个待赛对阵。\\n\\n替换待赛名单：保留已完成成绩，移除尚未比赛的旧对阵。\\n追加到末尾：保留全部旧对阵，把新对阵接在后面。")
+                .setPositiveButton("替换待赛名单", (dialog, which) -> applySparringImport(competitionId, parsed, true))
+                .setNeutralButton("追加到末尾", (dialog, which) -> applySparringImport(competitionId, parsed, false))
+                .setNegativeButton("取消", (dialog, which) -> showMatchManagementDialog(competitionId))
+                .show();
+    }
+
+    private void applySparringImport(long competitionId, ExcelService.SparringParseResult parsed,
+                                     boolean replacePending) {
+        Competition updated = competitionStore.importSparringRoster(competitionId, parsed.entries, replacePending);
+        if (updated == null) {
+            Toast.makeText(this, "导入失败：没有完整的红方/青方对阵行", Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (currentCompetition != null && currentCompetition.id == competitionId) {
+            currentCompetition = updated;
+        }
+        renderHome();
+        String message = "已导入 " + parsed.entries.size() + " 场竞技对阵"
+                + (replacePending ? "（替换待赛名单）" : "（追加到名单）");
+        if (parsed.skippedRows > 0) {
+            message += "，跳过 " + parsed.skippedRows + " 行缺少红方或青方姓名的数据";
+        }
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+        showMatchManagementDialog(competitionId);
+    }
+
     private void handleResultsExport(Uri uri) {
         final long competitionId = pendingExportCompetitionId;
         pendingExportCompetitionId = -1L;
@@ -1608,14 +1830,16 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
         fileExecutor.execute(() -> {
             try {
                 Competition competition = competitionStore.findById(competitionId);
-                if (competition == null || competition.records.isEmpty()) {
+                if (competition == null || !hasRecords(competition)) {
                     runOnUiThread(() -> Toast.makeText(MainActivity.this,
                             "比赛不存在或暂无已保存成绩", Toast.LENGTH_LONG).show());
                     return;
                 }
-                byte[] bytes = ExcelService.exportResults(competition);
+                byte[] bytes = competition.isSparring()
+                        ? ExcelService.exportSparringResults(competition)
+                        : ExcelService.exportResults(competition);
                 writeUriBytes(uri, bytes);
-                final int count = competition.records.size();
+                final int count = totalRecords(competition);
                 runOnUiThread(() -> {
                     Toast.makeText(MainActivity.this, "已导出 " + count + " 场最终成绩",
                             Toast.LENGTH_LONG).show();
@@ -1634,10 +1858,15 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
         pendingTemplateCompetitionId = -1L;
         fileExecutor.execute(() -> {
             try {
-                byte[] bytes = ExcelService.createRosterTemplate();
+                Competition target = competitionId > 0L ? competitionStore.findById(competitionId) : null;
+                boolean sparringTemplate = target != null && target.isSparring();
+                byte[] bytes = sparringTemplate
+                        ? ExcelService.createSparringTemplate() : ExcelService.createRosterTemplate();
                 writeUriBytes(uri, bytes);
+                final String savedMessage = sparringTemplate
+                        ? "竞技对阵导入模板已保存" : "比赛名单导入模板已保存";
                 runOnUiThread(() -> {
-                    Toast.makeText(MainActivity.this, "比赛名单导入模板已保存", Toast.LENGTH_LONG).show();
+                    Toast.makeText(MainActivity.this, savedMessage, Toast.LENGTH_LONG).show();
                     if (competitionId > 0L && competitionStore.findById(competitionId) != null) {
                         showMatchManagementDialog(competitionId);
                     } else {
@@ -2556,7 +2785,7 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.addView(text("场次管理", 19, COLOR_TEXT, true));
-        TextView count = text(selected == null ? "暂无比赛" : "当前比赛共 " + selected.records.size() + " 场",
+        TextView count = text(selected == null ? "暂无比赛" : "当前比赛共 " + totalRecords(selected) + " 场",
                 11, COLOR_MUTED, false);
         LinearLayout.LayoutParams countLp = new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
@@ -2595,7 +2824,7 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
                 final Competition competition = competitions.get(i);
                 boolean active = selected != null && competition.id == selected.id;
                 String chipText = competition.typeLabel() + " · " + competition.name
-                        + "  (" + competition.records.size() + ")";
+                        + "  (" + totalRecords(competition) + ")";
                 TextView chip = button(chipText,
                         active ? COLOR_BLUE : COLOR_SURFACE_2,
                         active ? COLOR_BLUE_PRESSED : COLOR_SURFACE_3,
@@ -2666,7 +2895,7 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
             meta.setSingleLine(true);
             meta.setEllipsize(android.text.TextUtils.TruncateAt.END);
             summaryText.addView(meta);
-            summaryText.addView(text("已记录 " + historyCompetition.records.size()
+            summaryText.addView(text("已记录 " + totalRecords(historyCompetition)
                     + " 场  ·  名单已排 " + historyCompetition.schedule.size()
                     + " 场  ·  待比赛 " + pendingMatchCount + " 场", 9, COLOR_GOLD, true));
 
@@ -2709,7 +2938,7 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
                         + "，姓名、单位、项目为空", Toast.LENGTH_LONG).show();
             });
             addHistoryAction(managementActions, "导出成绩", false, 5, v -> {
-                if (historyCompetition.records.isEmpty()) {
+                if (!hasRecords(historyCompetition)) {
                     Toast.makeText(this, "该比赛暂无已保存成绩", Toast.LENGTH_SHORT).show();
                     return;
                 }
@@ -2718,8 +2947,8 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
             });
             TextView clear = addHistoryAction(managementActions, "清空成绩", true, 5,
                     v -> confirmClearCompetitionRecords(historyCompetition, dialog));
-            clear.setEnabled(!historyCompetition.records.isEmpty());
-            clear.setAlpha(historyCompetition.records.isEmpty() ? 0.45f : 1f);
+            clear.setEnabled(hasRecords(historyCompetition));
+            clear.setAlpha(hasRecords(historyCompetition) ? 1f : 0.45f);
             addHistoryAction(managementActions, "删除比赛", true, 5,
                     v -> confirmDeleteCompetition(historyCompetition, dialog));
             LinearLayout.LayoutParams actionsLp = new LinearLayout.LayoutParams(
@@ -2749,18 +2978,48 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
 
             List<ScheduleEntry> items = rosterDisplayItems(historyCompetition);
             if (items.isEmpty()) {
-                TextView empty = text("暂无场次\n方式一：点击“导入Excel”批量生成比赛场次。\n方式二：点击“＋空白场次”现场手动添加，姓名、单位、项目为空。",
-                        13, COLOR_MUTED, false);
+                String emptyText = historyCompetition.isSparring()
+                        ? "暂无竞技对阵\n点击“导入Excel”或“＋空白场次”创建第一场对阵。"
+                        : "暂无场次\n点击“导入Excel”或“＋空白场次”创建第一场比赛。";
+                TextView empty = text(emptyText, 13, COLOR_MUTED, false);
                 empty.setGravity(Gravity.CENTER);
                 empty.setLineSpacing(dp(5), 1f);
                 list.addView(empty, new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, dp(150)));
             } else {
-                for (ScheduleEntry entry : items) {
+                for (final ScheduleEntry entry : items) {
                     ContestRecord record = competitionStore.findRecord(historyCompetition, entry.matchNumber);
-                    View rowView = record != null
-                            ? buildRecordCard(historyCompetition, record, dialog)
-                            : buildScheduleRow(historyCompetition, entry, null, dialog);
+                    SparringMatchRecord sparringRecord = competitionStore.findSparringRecord(
+                            historyCompetition, entry.matchNumber);
+                    View rowView;
+                    if (historyCompetition.isSparring()) {
+                        rowView = sparringRecord != null
+                                ? buildSparringRecordCard(historyCompetition, sparringRecord, dialog)
+                                : buildScheduleRow(historyCompetition, entry, null, dialog);
+                    } else {
+                        rowView = record != null
+                                ? buildRecordCard(historyCompetition, record, dialog)
+                                : buildScheduleRow(historyCompetition, entry, null, dialog);
+                    }
+                    rowView.setClickable(true);
+                    rowView.setFocusable(true);
+                    rowView.setOnClickListener(v -> {
+                        dialog.dismiss();
+                        boolean currentSparring = historyCompetition.isSparring()
+                                && currentCompetition != null
+                                && currentCompetition.id == historyCompetition.id
+                                && sparringPage != null && sparringPage.getVisibility() == View.VISIBLE
+                                && sparringController != null
+                                && sparringController.getCurrentMatchNumber() == entry.matchNumber;
+                        boolean currentPoomsae = !historyCompetition.isSparring()
+                                && currentCompetition != null
+                                && currentCompetition.id == historyCompetition.id
+                                && deskPage != null && deskPage.getVisibility() == View.VISIBLE
+                                && currentMatchNumber == entry.matchNumber;
+                        if (!currentSparring && !currentPoomsae) {
+                            enterCompetitionAt(historyCompetition, entry.matchNumber);
+                        }
+                    });
                     LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                     rowLp.bottomMargin = dp(7);
@@ -2804,6 +3063,12 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
                         record.event, "onsite"));
             }
         }
+        for (SparringMatchRecord record : competition.sparringRecords) {
+            if (competitionStore.findScheduleEntry(competition, record.matchNumber) == null) {
+                items.add(new ScheduleEntry(record.id, record.matchNumber, record.redName, record.redUnit,
+                        record.blueName, record.blueUnit, record.weightClass, record.stage, "", "onsite"));
+            }
+        }
         java.util.Collections.sort(items, (left, right) -> Integer.compare(left.matchNumber, right.matchNumber));
         return items;
     }
@@ -2811,7 +3076,7 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
     private int completedScheduleCount(Competition competition, List<ScheduleEntry> items) {
         int completed = 0;
         for (ScheduleEntry entry : items) {
-            if (competitionStore.findRecord(competition, entry.matchNumber) != null) {
+            if (competitionStore.isCompleted(competition, entry.matchNumber)) {
                 completed++;
             }
         }
@@ -2840,16 +3105,36 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
         LinearLayout.LayoutParams infoLp = new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         card.addView(info, infoLp);
-        String title = entry.name.isEmpty()
-                ? (entry.isOnSite() ? "现场空白场次" : "未填写姓名") : entry.name;
+        boolean sparring = competition.isSparring();
+        String title;
+        String metaText;
+        if (sparring) {
+            String red = entry.name.isEmpty() ? "红方待定" : entry.name;
+            String blue = entry.opponentName.isEmpty() ? "青方待定" : entry.opponentName;
+            title = red + "  VS  " + blue;
+            String weight = entry.weightClass.isEmpty()
+                    ? competition.sparringSettings.weightClass : entry.weightClass;
+            String stage = entry.stage.isEmpty()
+                    ? competition.sparringSettings.stage : entry.stage;
+            String prefix = waitNonEmpty(" · ", weight, stage);
+            String redUnit = entry.unit.isEmpty() ? "未填单位" : entry.unit;
+            String blueUnit = entry.opponentUnit.isEmpty() ? "未填单位" : entry.opponentUnit;
+            metaText = (prefix.isEmpty() ? "" : prefix + "  ·  ")
+                    + "红方 " + redUnit + " / 青方 " + blueUnit;
+        } else {
+            title = entry.name.isEmpty()
+                    ? (entry.isOnSite() ? "现场空白场次" : "未填写姓名") : entry.name;
+            String unit = entry.unit.isEmpty() ? "未填写单位" : entry.unit;
+            String event = entry.event.isEmpty() ? "未填写项目" : entry.event;
+            metaText = unit + "  ·  " + event;
+        }
         TextView name = text(title, 13, COLOR_TEXT, true);
         name.setSingleLine(true);
         name.setEllipsize(android.text.TextUtils.TruncateAt.END);
         info.addView(name);
-        String unit = entry.unit.isEmpty() ? "未填写单位" : entry.unit;
-        String event = entry.event.isEmpty() ? "未填写项目" : entry.event;
-        TextView meta = text(unit + "  ·  " + event, 9, COLOR_MUTED, false);
+        TextView meta = text(metaText, 9, COLOR_MUTED, false);
         meta.setSingleLine(true);
+        meta.setEllipsize(android.text.TextUtils.TruncateAt.END);
         info.addView(meta);
         String stateText;
         int stateColor;
@@ -2858,17 +3143,20 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
                     + "  ·  用时 " + formatElapsed(record.elapsedMs);
             stateColor = COLOR_GREEN;
         } else if (entry.isOnSite()) {
-            stateText = "现场加场  ·  待比赛";
+            stateText = sparring ? "现场加场  ·  待比赛" : "现场加场  ·  待比赛";
             stateColor = COLOR_GOLD;
         } else {
-            stateText = "导入名单  ·  待比赛";
+            stateText = sparring ? "导入对阵  ·  待比赛" : "导入名单  ·  待比赛";
             stateColor = COLOR_BLUE;
         }
         info.addView(text(stateText, 9, stateColor, true));
 
         if (record == null) {
+            int activeMatchNumber = sparring && sparringController != null
+                    && currentCompetition != null && currentCompetition.id == competition.id
+                    ? sparringController.getCurrentMatchNumber() : currentMatchNumber;
             boolean isCurrent = currentCompetition != null && currentCompetition.id == competition.id
-                    && currentMatchNumber == entry.matchNumber;
+                    && activeMatchNumber == entry.matchNumber;
             if (isCurrent) {
                 TextView current = text("当前", 9, COLOR_GREEN, true);
                 current.setGravity(Gravity.CENTER);
@@ -2915,6 +3203,111 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
         lp.setMarginStart(dp(startMarginDp));
         row.addView(action, lp);
         return action;
+    }
+
+    private View buildSparringRecordCard(Competition competition, SparringMatchRecord record,
+                                         Dialog parentDialog) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(12), dp(9), dp(12), dp(9));
+        card.setBackground(roundedBackground(0xFF102035, 12, 1, 0xFF223D5C));
+
+        LinearLayout first = new LinearLayout(this);
+        first.setOrientation(LinearLayout.HORIZONTAL);
+        first.setGravity(Gravity.CENTER_VERTICAL);
+        String date = new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA)
+                .format(new Date(record.createdAt));
+        first.addView(text("场次 " + formatMatchNumber(record.matchNumber) + "  ·  " + date,
+                10, COLOR_MUTED, true));
+        Space spacer = new Space(this);
+        first.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+        first.addView(text(record.redScore + " : " + record.blueScore, 18, COLOR_GOLD, true));
+        TextView delete = button("删除", 0xFF341923, 0xFF4A202D, COLOR_DISABLED,
+                0xFFFF8490, 8, 9, true);
+        delete.setBackground(stateBackground(0xFF341923, 0xFF4A202D, COLOR_DISABLED,
+                8, 0xFF6B2D3B, 0xFFA03A4F, COLOR_BORDER));
+        delete.setOnClickListener(v -> confirmDeleteSparringRecord(competition, record, parentDialog));
+        LinearLayout.LayoutParams deleteLp = new LinearLayout.LayoutParams(dp(44), dp(25));
+        deleteLp.setMarginStart(dp(8));
+        first.addView(delete, deleteLp);
+        card.addView(first);
+
+        String redName = record.redName.isEmpty() ? "红方待定" : record.redName;
+        String blueName = record.blueName.isEmpty() ? "青方待定" : record.blueName;
+        TextView matchup = text("红方 " + redName + "  VS  青方 " + blueName, 14, COLOR_TEXT, true);
+        LinearLayout.LayoutParams matchupLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        matchupLp.topMargin = dp(5);
+        card.addView(matchup, matchupLp);
+
+        String weightStage = waitNonEmpty(" · ", record.weightClass, record.stage);
+        String winner = "red".equals(record.winnerSide) ? "红方胜" : "青方胜";
+        StringBuilder meta = new StringBuilder();
+        if (!weightStage.isEmpty()) meta.append(weightStage).append("  ·  ");
+        meta.append("ROUND ").append(record.finalRound).append(" / ").append(record.settings.totalRounds)
+                .append("  ·  ").append(winner).append("  ·  ").append(sparringEndReasonLabel(record.endReason));
+        card.addView(text(meta.toString(), 10, COLOR_MUTED, false));
+
+        TextView breakdown = text("红方  犯规 " + record.redFouls + "/" + record.settings.foulLimit
+                        + "  +1×" + record.redPlus1 + "  +2×" + record.redPlus2 + "  +4×" + record.redPlus4
+                        + "    青方  犯规 " + record.blueFouls + "/" + record.settings.foulLimit
+                        + "  +1×" + record.bluePlus1 + "  +2×" + record.bluePlus2 + "  +4×" + record.bluePlus4,
+                9, 0xFFB7CBE3, true);
+        LinearLayout.LayoutParams breakdownLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        breakdownLp.topMargin = dp(6);
+        card.addView(breakdown, breakdownLp);
+
+        if (!record.rounds.isEmpty()) {
+            StringBuilder rounds = new StringBuilder();
+            for (SparringRoundRecord round : record.rounds) {
+                if (rounds.length() > 0) rounds.append("  ");
+                rounds.append("R").append(round.roundNumber).append(" ")
+                        .append(round.redScore).append(":").append(round.blueScore);
+            }
+            TextView details = text("各回合小分  " + rounds, 9, COLOR_MUTED, false);
+            LinearLayout.LayoutParams detailsLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            detailsLp.topMargin = dp(4);
+            card.addView(details, detailsLp);
+        }
+        return card;
+    }
+
+    private void confirmDeleteSparringRecord(Competition competition, SparringMatchRecord record,
+                                             Dialog parentDialog) {
+        String redName = record.redName.isEmpty() ? "红方待定" : record.redName;
+        String blueName = record.blueName.isEmpty() ? "青方待定" : record.blueName;
+        new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                .setTitle("删除竞技成绩")
+                .setMessage("确定删除场次 " + formatMatchNumber(record.matchNumber) + "（红方 " + redName
+                        + " VS 青方 " + blueName + "）的成绩吗？删除后该场次回到待比赛状态。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("删除", (dialog, which) -> {
+                    competitionStore.deleteRecord(competition.id, record.id);
+                    if (currentCompetition != null && currentCompetition.id == competition.id) {
+                        currentCompetition = competitionStore.findById(competition.id);
+                    }
+                    parentDialog.dismiss();
+                    renderHome();
+                    showMatchManagementDialog(competition.id);
+                })
+                .show();
+    }
+
+    private static String sparringEndReasonLabel(String reason) {
+        if ("foul_limit".equals(reason)) return "犯规达到上限";
+        if ("advantage".equals(reason)) return "优势判定";
+        if ("manual".equals(reason)) return "终止比赛判定";
+        return "回合结束判定";
+    }
+
+    private static String waitNonEmpty(String delimiter, String first, String second) {
+        String a = first == null ? "" : first.trim();
+        String b = second == null ? "" : second.trim();
+        if (a.isEmpty()) return b;
+        if (b.isEmpty()) return a;
+        return a + delimiter + b;
     }
 
     private View buildRecordCard(Competition competition, ContestRecord record, Dialog parentDialog) {
@@ -3034,7 +3427,7 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
     private void confirmClearCompetitionRecords(Competition competition, Dialog parentDialog) {
         new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
                 .setTitle("清空本场成绩")
-                .setMessage("将删除“" + competition.name + "”中的全部 " + competition.records.size()
+                .setMessage("将删除“" + competition.name + "”中的全部 " + totalRecords(competition)
                         + " 场已保存成绩，比赛、名单和场次编号进度会保留。")
                 .setNegativeButton("取消", null)
                 .setPositiveButton("清空", (dialog, which) -> {
@@ -3053,7 +3446,7 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
         new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
                 .setTitle("删除比赛")
                 .setMessage("将永久删除比赛“" + competition.name + "”及其全部 "
-                        + competition.records.size() + " 场已保存成绩和 "
+                        + totalRecords(competition) + " 场已保存成绩和 "
                         + competition.schedule.size() + " 个名单场次，无法恢复。")
                 .setNegativeButton("取消", null)
                 .setPositiveButton("删除比赛", (dialog, which) -> {

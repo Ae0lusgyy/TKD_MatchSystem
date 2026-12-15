@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#08111f">
+  <title>TKD 竞技评分</title>
+  <link rel="stylesheet" href="/assets/sparring.css">
+</head>
+<body>
+  <div id="spApp">
+    <header class="sp-topbar">
+      <div class="sp-brand">
+        <div class="sp-mark"><i></i></div>
+        <div><strong>TAEKWONDO</strong><span>竞技评分 · 无击头模式</span></div>
+        <div class="sp-judge" id="spJudge">J--</div>
+      </div>
+      <div class="sp-match-title">
+        <div class="sp-weight" id="spWeight">公斤级 · 阶段</div>
+        <div class="sp-meta"><span id="spMatchNo">场次 001</span><i></i><span id="spRound">ROUND 1 / 3</span><i></i><span id="spTime">2:00</span></div>
+      </div>
+      <div class="sp-connection">
+        <span class="sp-dot" id="spDot"></span>
+        <span id="spConn">正在连接</span>
+        <span class="sp-refs" id="spRefs">裁判 0/3</span>
+      </div>
+    </header>
+
+    <main class="sp-arena">
+      <section class="sp-rail red" aria-label="红方得分按键">
+        <div class="rail-title">红方按键</div>
+        <button class="sp-key" type="button" data-side="red" data-points="4"><b>+4</b><small>旋转</small></button>
+        <button class="sp-key" type="button" data-side="red" data-points="2"><b>+2</b><small>躯干</small></button>
+        <button class="sp-key" type="button" data-side="red" data-points="1"><b>+1</b><small>拳头</small></button>
+      </section>
+
+      <section class="sp-scoreboard">
+        <div class="sp-side red">
+          <div class="sp-name" id="redName">红方选手</div>
+          <div class="sp-unit" id="redUnit">单位</div>
+          <div class="sp-score" id="redScore">0</div>
+          <div class="sp-foul" id="redFouls">犯规 0 / 10</div>
+          <div class="sp-breakdown">
+            <span><b>+1</b> 拳头 <em id="redP1">0</em></span>
+            <span><b>+2</b> 躯干 <em id="redP2">0</em></span>
+            <span><b>+4</b> 旋转 <em id="redP4">0</em></span>
+          </div>
+        </div>
+        <div class="sp-center-line">
+          <div class="sp-status-card" id="spStatusCard">
+            <strong id="spState">等待主机开始</strong>
+            <small id="spHint">至少 2 名裁判在 0.5 秒内按下同一方同一得分键</small>
+          </div>
+        </div>
+        <div class="sp-side blue">
+          <div class="sp-name" id="blueName">青方选手</div>
+          <div class="sp-unit" id="blueUnit">单位</div>
+          <div class="sp-score" id="blueScore">0</div>
+          <div class="sp-foul" id="blueFouls">犯规 0 / 10</div>
+          <div class="sp-breakdown">
+            <span><b>+1</b> 拳头 <em id="blueP1">0</em></span>
+            <span><b>+2</b> 躯干 <em id="blueP2">0</em></span>
+            <span><b>+4</b> 旋转 <em id="blueP4">0</em></span>
+          </div>
+        </div>
+      </section>
+
+      <section class="sp-rail blue" aria-label="青方得分按键">
+        <div class="rail-title">青方按键</div>
+        <button class="sp-key" type="button" data-side="blue" data-points="4"><b>+4</b><small>旋转</small></button>
+        <button class="sp-key" type="button" data-side="blue" data-points="2"><b>+2</b><small>躯干</small></button>
+        <button class="sp-key" type="button" data-side="blue" data-points="1"><b>+1</b><small>拳头</small></button>
+      </section>
+    </main>
+  </div>
+
+  <div class="sp-gate" id="spGate">
+    <div class="sp-gate-card">
+      <div class="sp-gate-ring" id="spGateRing"></div>
+      <h1 id="spGateTitle">正在连接主机</h1>
+      <p id="spGateText">请保持手机与主机连接同一热点</p>
+      <div class="sp-rest-count" id="spRestCount"></div>
+      <button id="spRetry" type="button">重新连接</button>
+    </div>
+  </div>
+
+  <div class="sp-rotate" id="spRotate">
+    <div class="sp-rotate-card">
+      <div class="sp-rotate-icon"></div>
+      <h2>请横屏使用</h2>
+      <p>横屏后竞技评分按键会自动铺满屏幕</p>
+      <button id="spLandscape" type="button">全屏横屏</button>
+    </div>
+  </div>
+
+  <div class="sp-toast" id="spToast"></div>
+  <script src="/assets/sparring.js"></script>
+</body>
+</html>
