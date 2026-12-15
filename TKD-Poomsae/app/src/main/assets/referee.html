@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#07101d">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>TKD 品势评分</title>
+  <link rel="stylesheet" href="/assets/referee.css">
+</head>
+<body>
+  <div id="app">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true"><i></i></div>
+        <div class="brand-copy">
+          <strong>TKD 品势评分</strong>
+          <span>TAEKWONDO SCORE</span>
+        </div>
+        <div class="judge-badge" id="judgeBadge">J--</div>
+      </div>
+
+      <div class="contestant" aria-live="polite">
+        <div class="contestant-name" id="contestantName">等待主机录入参赛者</div>
+        <div class="contestant-meta">
+          <span class="meta-item"><em>单位</em><b id="contestantUnit">—</b></span>
+          <i></i>
+          <span class="meta-item"><em>项目</em><b id="contestantEvent">—</b></span>
+        </div>
+      </div>
+
+      <div class="connection">
+        <span class="dot" id="connectionDot"></span>
+        <span class="connection-text" id="connectionText">正在连接</span>
+        <span class="status-pill pending" id="statusPill">待提交</span>
+      </div>
+    </header>
+
+    <main class="arena">
+      <section class="side standard" id="standardSide" aria-label="标准度评分">
+        <div class="controls">
+          <div class="control-label">标准度</div>
+          <button class="adjust" type="button" data-side="standard" data-delta="-3" aria-label="标准度减0.3">−0.3</button>
+          <button class="adjust" type="button" data-side="standard" data-delta="-1" aria-label="标准度减0.1">−0.1</button>
+          <button class="adjust" type="button" data-side="standard" data-delta="1" aria-label="标准度加0.1">+0.1</button>
+        </div>
+        <div class="readout">
+          <div class="readout-kicker">STANDARD</div>
+          <div class="readout-title">标准度</div>
+          <div class="score" id="standardScore">4.0</div>
+          <div class="score-max">满分 4.0</div>
+        </div>
+      </section>
+
+      <section class="center" aria-label="提交评分">
+        <div class="round-info">
+          <span id="roundText">ROUND 01</span>
+          <i></i>
+          <span id="onlineText">0 位在线</span>
+        </div>
+        <div class="center-status">
+          <span id="judgeState">评分中</span>
+          <small id="judgeHint">每次调整幅度 0.1</small>
+        </div>
+        <button class="submit-btn" id="submitBtn" type="button">
+          <span id="submitLabel">提交</span>
+          <small>SUBMIT</small>
+        </button>
+      </section>
+
+      <section class="side presentation" id="presentationSide" aria-label="表现力评分">
+        <div class="readout">
+          <div class="readout-kicker">PRESENTATION</div>
+          <div class="readout-title">表现力</div>
+          <div class="score" id="presentationScore">6.0</div>
+          <div class="score-max">满分 6.0</div>
+        </div>
+        <div class="controls">
+          <div class="control-label">表现力</div>
+          <button class="adjust" type="button" data-side="presentation" data-delta="-3" aria-label="表现力减0.3">−0.3</button>
+          <button class="adjust" type="button" data-side="presentation" data-delta="-1" aria-label="表现力减0.1">−0.1</button>
+          <button class="adjust" type="button" data-side="presentation" data-delta="1" aria-label="表现力加0.1">+0.1</button>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div class="gate show" id="connectionGate" role="alertdialog" aria-live="assertive">
+    <div class="gate-card">
+      <div class="gate-spinner" id="gateSpinner"></div>
+      <h1 id="gateTitle">正在连接技术台</h1>
+      <p id="gateMessage">请保持手机与主机连接同一热点</p>
+      <button id="retryBtn" type="button">重新连接</button>
+    </div>
+  </div>
+
+  <div class="rotate-gate" id="rotateGate">
+    <div class="rotate-inner">
+      <div class="rotate-icon" aria-hidden="true"></div>
+      <h2>请横屏使用</h2>
+      <p>横屏后评分按键会自动铺满屏幕</p>
+      <button id="landscapeBtn" type="button">全屏横屏</button>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status"></div>
+  <noscript>请启用浏览器 JavaScript 后使用边裁评分。</noscript>
+  <script src="/assets/referee.js"></script>
+</body>
+</html>
