@@ -83,11 +83,39 @@
 
 ## 4. 界面预览
 
-浏览器边裁端（1280 × 720 桌面横屏）：
+### 主机端（真实运行截图）
+
+以下截图来自 v1.2.0 APK 在 Pixel 6 模拟器（Android 16 / API 36）中的实际运行，横屏 2400×1080，仅裁去左侧挖孔留黑。
+
+赛事首页：
+
+![主机端赛事首页](docs/screenshots/host-home.png)
+
+场次管理：
+
+![主机端场次管理](docs/screenshots/host-match-management.png)
+
+品势技术台（边裁待提交）：
+
+![主机端品势技术台](docs/screenshots/host-poomsae-waiting.png)
+
+“展示得分”黑底大屏：
+
+![主机端展示得分](docs/screenshots/host-score-overlay.png)
+
+保存后按条件出现“下一局”：
+
+![主机端下一局按钮](docs/screenshots/host-poomsae-next-visible.png)
+
+更多主机截图（创建比赛、全部提交、成绩明细、空首页）位于 [`docs/screenshots/`](docs/screenshots/)。
+
+### 边裁端（真实浏览器截图）
+
+桌面横屏（1280×720）：
 
 ![边裁端桌面横屏](docs/screenshots/referee-landscape.png)
 
-手机横屏（844 × 390 CSS 视口）：
+手机横屏（844×390 CSS 视口）：
 
 ![边裁端手机横屏](docs/screenshots/referee-phone.png)
 
@@ -99,7 +127,7 @@
 
 ![竖屏横屏提示](docs/screenshots/referee-portrait-gate.png)
 
-> 主机端为原生 Android 横屏界面，包含赛事首页、创建比赛弹窗、比赛卡片、顶部比赛上下文、四项录入区、大号倒计时、横向边裁卡片、四个主机按键、黑底得分展示层，以及带比赛选择、进入比赛、名单导入、空白场次、成绩导出与删除能力的“场次管理”弹窗。当前构建环境无法启动 Windows Android 模拟器（系统命名管道被环境拒绝），因此没有把未经真机截取的界面图片放入文档；APK 已通过 Gradle 完整构建、签名与校验。
+> 主机端截图已在 Android 16 / API 36 模拟器中实际点按验证；实体平板上不同厂商的热点网卡 IP 选择仍需现场确认。
 
 ---
 
