@@ -74,6 +74,7 @@ public final class HostHttpServer {
     public static final class Snapshot {
         public final String mode;
         public final int roundId;
+        public final int matchNumber;
         public final String name;
         public final String unit;
         public final String event;
@@ -88,12 +89,13 @@ public final class HostHttpServer {
         public final double averagePresentation;
         public final double finalScore;
 
-        private Snapshot(String mode, int roundId, String name, String unit, String event,
+        private Snapshot(String mode, int roundId, int matchNumber, String name, String unit, String event,
                          long durationMs, int connectedCount, List<JudgeView> onlineJudges,
                          List<JudgeView> submittedJudges, boolean allOnlineSubmitted, int submittedCount,
                          double averageStandard, double averagePresentation, double finalScore) {
             this.mode = mode;
             this.roundId = roundId;
+            this.matchNumber = matchNumber;
             this.name = name;
             this.unit = unit;
             this.event = event;
@@ -171,6 +173,7 @@ public final class HostHttpServer {
     private final String instanceId = UUID.randomUUID().toString().replace("-", "");
     private String mode = "poomsae";
     private int roundId = 1;
+    private int matchNumber = 1;
     private String contestantName = "";
     private String contestantUnit = "";
     private String contestantEvent = "";
@@ -254,7 +257,11 @@ public final class HostHttpServer {
 
     public Snapshot setMode(String newMode) {
         synchronized (lock) {
-            mode = "sparring".equals(newMode) ? "sparring" : "poomsae";
+            if ("idle".equals(newMode) || "sparring".equals(newMode)) {
+                mode = newMode;
+            } else {
+                mode = "poomsae";
+            }
             notifyLocked();
             return snapshotLocked();
         }
@@ -282,6 +289,24 @@ public final class HostHttpServer {
     public Snapshot resetRound() {
         synchronized (lock) {
             roundId++;
+            notifyLocked();
+            return snapshotLocked();
+        }
+    }
+
+    /** Resets judge submissions and publishes the display number ("场次 001") for the new match. */
+    public Snapshot resetRound(int newMatchNumber) {
+        synchronized (lock) {
+            roundId++;
+            matchNumber = Math.max(1, newMatchNumber);
+            notifyLocked();
+            return snapshotLocked();
+        }
+    }
+
+    public Snapshot setMatchNumber(int newMatchNumber) {
+        synchronized (lock) {
+            matchNumber = Math.max(1, newMatchNumber);
             notifyLocked();
             return snapshotLocked();
         }
@@ -534,6 +559,7 @@ public final class HostHttpServer {
                 + "\"instanceId\":" + Json.quote(instanceId)
                 + ",\"mode\":" + Json.quote(mode)
                 + ",\"roundId\":" + roundId
+                + ",\"matchNumber\":" + matchNumber
                 + ",\"contestant\":{\"name\":" + Json.quote(contestantName)
                 + ",\"unit\":" + Json.quote(contestantUnit)
                 + ",\"event\":" + Json.quote(contestantEvent) + "}"
@@ -666,7 +692,7 @@ public final class HostHttpServer {
             }
         }
         double[] averages = averagesLocked();
-        return new Snapshot(mode, roundId, contestantName, contestantUnit, contestantEvent,
+        return new Snapshot(mode, roundId, matchNumber, contestantName, contestantUnit, contestantEvent,
                 durationMs, connectedCountLocked(), online, submitted, allOnlineSubmittedLocked(),
                 submittedCountLocked(), averages[0], averages[1], averages[2]);
     }

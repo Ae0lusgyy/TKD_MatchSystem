@@ -278,7 +278,7 @@
     }
 
     ui.judgeBadge.textContent = safeText(nextState.you && nextState.you.slot, 'J--');
-    ui.roundText.textContent = 'ROUND ' + String(nextState.roundId || 1).padStart(2, '0');
+    ui.roundText.textContent = '场次 ' + String(nextState.matchNumber || nextState.roundId || 1).padStart(3, '0');
     ui.onlineText.textContent = (Number(nextState.onlineCount) || 0) + ' 位在线';
 
     const contestant = nextState.contestant || {};
@@ -289,7 +289,13 @@
     if (nextState.mode !== 'poomsae') {
       renderScoreValues();
       renderScoreState();
-      showGate('mode', '品势评分暂不可用', '主机已切换至竞技板块，请等待技术台返回品势。', false, false);
+      if (nextState.mode === 'idle') {
+        showGate('idle', '等待主机进入比赛', '请等待技术台选择并进入一场比赛。', false, false);
+      } else if (nextState.mode === 'sparring') {
+        showGate('mode', '竞技比赛暂未开放', '当前比赛为竞技项目，评分功能将在下一阶段接入。', false, false);
+      } else {
+        showGate('mode', '品势评分暂不可用', '请等待技术台返回品势比赛。', false, false);
+      }
       return;
     }
 
