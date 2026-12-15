@@ -48,6 +48,7 @@ import android.widget.Toast;
 
 import com.tkd.arena.core.HostHttpServer;
 import com.tkd.arena.core.HostHttpServer.JudgeView;
+import com.tkd.arena.core.HostHttpServer.RecordedJudgeScore;
 import com.tkd.arena.core.HostHttpServer.Snapshot;
 import com.tkd.arena.core.HostHttpServer.SparringSnapshot;
 
@@ -115,6 +116,7 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
     private Competition currentCompetition;
     private long loadedCompetitionId = -1L;
     private int currentMatchNumber = 1;
+    private int lockedCompletedPoomsaeMatch = -1;
     private long pendingImportCompetitionId = -1L;
     private long pendingExportCompetitionId = -1L;
     private long pendingTemplateCompetitionId = -1L;
@@ -312,7 +314,7 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
     @Override
     public void onBackPressed() {
         if (scoreOverlay != null && scoreOverlay.getVisibility() == View.VISIBLE) {
-            hideScoreOverlay();
+            closeScoreDisplayAndAdvance();
             return;
         }
         if (deskPage != null && (deskPage.getVisibility() == View.VISIBLE
@@ -1030,7 +1032,7 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
         scoreOverlay.setClickable(true);
         scoreOverlay.setFocusable(true);
         scoreOverlay.setVisibility(View.GONE);
-        scoreOverlay.setOnClickListener(v -> hideScoreOverlay());
+        scoreOverlay.setOnClickListener(v -> closeScoreDisplayAndAdvance());
 
         LinearLayout center = new LinearLayout(this);
         center.setOrientation(LinearLayout.HORIZONTAL);
@@ -1166,6 +1168,7 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
         pauseTimer();
         hideScoreOverlay();
         loadedCompetitionId = competition.id;
+        lockedCompletedPoomsaeMatch = -1;
         loadingDraft = true;
         long savedCompetition = draftPreferences.getLong(DRAFT_COMP_ID, -1L);
         boolean resumed = false;
@@ -1332,21 +1335,30 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
         loadingDraft = true;
         ContestRecord record = competitionStore.findRecord(competition, currentMatchNumber);
         ScheduleEntry scheduled = competitionStore.findScheduleEntry(competition, currentMatchNumber);
+        List<RecordedJudgeScore> restoredScores = null;
         if (record != null) {
             etName.setText(record.name);
             etUnit.setText(record.unit);
             etEvent.setText(record.event);
             durationMs = record.durationMs;
+            restoredScores = new ArrayList<>();
+            for (ContestRecord.JudgeScore score : record.judges) {
+                restoredScores.add(new RecordedJudgeScore(score.judgeId,
+                        score.standardTenths, score.presentationTenths));
+            }
+            lockedCompletedPoomsaeMatch = currentMatchNumber;
         } else if (scheduled != null) {
             etName.setText(scheduled.name);
             etUnit.setText(scheduled.unit);
             etEvent.setText(scheduled.event);
             durationMs = HostHttpServer.DEFAULT_DURATION_MS;
+            lockedCompletedPoomsaeMatch = -1;
         } else {
             etName.setText("");
             etUnit.setText("");
             etEvent.setText("");
             durationMs = HostHttpServer.DEFAULT_DURATION_MS;
+            lockedCompletedPoomsaeMatch = -1;
         }
         if (durationMs < 1_000L || durationMs > 5_999_000L) {
             durationMs = HostHttpServer.DEFAULT_DURATION_MS;
@@ -1357,8 +1369,13 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
         lastTimerText = "";
         lastTimerStatus = "";
         if (server != null) {
-            server.resetRound(currentMatchNumber);
-            server.setDurationMs(durationMs);
+            if (record != null) {
+                server.restoreRound(currentMatchNumber, restoredScores);
+                snapshot = server.setDurationMs(durationMs);
+            } else {
+                server.resetRound(currentMatchNumber);
+                snapshot = server.setDurationMs(durationMs);
+            }
         }
         saveDraft();
     }
@@ -1999,6 +2016,10 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
     }
 
     private void startTimer() {
+        if (isLockedCompletedPoomsae()) {
+            Toast.makeText(this, "已结束场次不能直接计时，请先点击“重置”", Toast.LENGTH_SHORT).show();
+            return;
+        }
         if (running) {
             return;
         }
@@ -2027,6 +2048,7 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
 
     private void resetRound() {
         hideScoreOverlay();
+        lockedCompletedPoomsaeMatch = -1;
         pauseTimer();
         commitDurationEdit(false);
         remainingMs = durationMs;
@@ -2062,6 +2084,7 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
             return;
         }
         currentCompetition = updated;
+        lockedCompletedPoomsaeMatch = -1;
         loadingDraft = true;
         currentMatchNumber = next.matchNumber;
         etName.setText(next.name);
@@ -2223,6 +2246,10 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
             status = "计 时 中";
             statusBg = 0xFF123B63;
             timerColor = COLOR_TEXT;
+        } else if (isLockedCompletedPoomsae()) {
+            status = "已 结 束 · 请 先 重 置";
+            statusBg = 0xFF4A1C28;
+            timerColor = 0xFFFFB3BC;
         } else if (remainingMs <= 0L) {
             status = "时 间 到";
             statusBg = 0xFF4A1C28;
@@ -2261,7 +2288,12 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
         if (btnStartPause == null) {
             return;
         }
-        if (lastRunningUi != running) {
+        boolean archivedLock = isLockedCompletedPoomsae();
+        if (archivedLock) {
+            if (!"需先重置".contentEquals(btnStartPause.getText())) {
+                btnStartPause.setText("需先重置");
+            }
+        } else if (lastRunningUi != running) {
             lastRunningUi = running;
             if (running) {
                 btnStartPause.setText("暂停计时");
@@ -2280,8 +2312,13 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
                 btnStartPause.setText(wanted);
             }
         }
+        btnStartPause.setEnabled(!archivedLock);
+        btnStartPause.setAlpha(archivedLock ? 0.45f : 1f);
 
-        boolean canShow = snapshot != null && snapshot.allOnlineSubmitted && snapshot.connectedCount > 0;
+        boolean archivedOnlyView = archivedLock && snapshot != null
+                && snapshot.connectedCount == 0 && snapshot.submittedCount > 0;
+        boolean liveReady = snapshot != null && snapshot.allOnlineSubmitted && snapshot.connectedCount > 0;
+        boolean canShow = liveReady || archivedOnlyView;
         if (lastShowScoreEnabled != canShow) {
             lastShowScoreEnabled = canShow;
             btnShowScore.setEnabled(canShow);
@@ -2355,8 +2392,15 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
         renderingJudges = true;
         try {
             judgeCards.removeAllViews();
-            List<JudgeView> online = snapshot.onlineJudges;
-            if (online.isEmpty()) {
+            Map<Integer, JudgeView> merged = new LinkedHashMap<>();
+            for (JudgeView judge : snapshot.onlineJudges) {
+                merged.put(judge.judgeId, judge);
+            }
+            for (JudgeView judge : snapshot.submittedJudges) {
+                merged.putIfAbsent(judge.judgeId, judge);
+            }
+            List<JudgeView> display = new ArrayList<>(merged.values());
+            if (display.isEmpty()) {
                 judgeScroll.setVisibility(View.GONE);
                 tvJudgeEmpty.setVisibility(View.VISIBLE);
                 tvJudgeSummary.setText("仅展示边裁提交后的分数 · 最多连接 7 位");
@@ -2366,33 +2410,41 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
             judgeScroll.setVisibility(View.VISIBLE);
             tvJudgeEmpty.setVisibility(View.GONE);
 
-            int count = online.size();
+            int count = display.size();
             int available = lastJudgeStageWidth > 0 ? lastJudgeStageWidth : dp(620);
             int gap = dp(6);
             int cardWidth = Math.min(dp(154),
                     Math.max(dp(104), (available - gap * (count - 1)) / Math.max(1, count)));
+            int onlineCount = snapshot.onlineJudges.size();
             int onlineSubmitted = 0;
             List<String> waiting = new ArrayList<>();
-            for (JudgeView judge : online) {
+            for (JudgeView judge : snapshot.onlineJudges) {
                 if (judge.submitted) {
                     onlineSubmitted++;
                 } else {
                     waiting.add(judge.slot);
                 }
             }
-            if (onlineSubmitted == count) {
-                tvJudgeSummary.setText("全部已提交 · 可展示得分");
+            if (onlineCount == 0) {
+                tvJudgeSummary.setText("已保存 " + snapshot.submittedCount + " 位边裁给分 · 总分 "
+                        + formatTwoDecimals(snapshot.finalScore));
+                tvJudgeSummary.setTextColor(COLOR_GOLD);
+            } else if (onlineSubmitted == onlineCount) {
+                String savedPrefix = snapshot.submittedCount > onlineCount
+                        ? "已保存 " + snapshot.submittedCount + " 位" : "全部已提交";
+                tvJudgeSummary.setText(savedPrefix + " · 总分 " + formatTwoDecimals(snapshot.finalScore)
+                        + " · 可展示得分");
                 tvJudgeSummary.setTextColor(COLOR_GREEN);
             } else {
                 String waitingText = waiting.size() <= 2
                         ? String.join("、", waiting)
                         : waiting.get(0) + " 等 " + waiting.size() + " 位";
-                tvJudgeSummary.setText("已提交 " + onlineSubmitted + "/" + count + " · 等待 " + waitingText);
+                tvJudgeSummary.setText("已提交 " + onlineSubmitted + "/" + onlineCount + " · 等待 " + waitingText);
                 tvJudgeSummary.setTextColor(COLOR_MUTED);
             }
 
             for (int i = 0; i < count; i++) {
-                JudgeView judge = online.get(i);
+                JudgeView judge = display.get(i);
                 LinearLayout card = buildJudgeCard(judge, cardWidth);
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                         cardWidth, ViewGroup.LayoutParams.MATCH_PARENT);
@@ -2413,7 +2465,8 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
         card.setBackground(judge.submitted
                 ? roundedBackground(0xFF102A40, 11, 1, 0xFF247FD0)
                 : roundedBackground(0xFF0B1829, 11, 1, 0xFF203650));
-        card.setContentDescription(judge.slot + (judge.submitted ? " 已提交" : " 未提交"));
+        String cardState = judge.submitted ? (judge.online ? " 已提交" : " 已保存") : " 未提交";
+        card.setContentDescription(judge.slot + cardState);
 
         LinearLayout top = new LinearLayout(this);
         top.setOrientation(LinearLayout.HORIZONTAL);
@@ -2422,8 +2475,8 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
         top.addView(slot);
         Space spacer = new Space(this);
         top.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
-        TextView status = text(judge.submitted ? "已提交" : "未提交",
-                9, judge.submitted ? COLOR_GREEN : COLOR_MUTED, true);
+        String statusText = judge.submitted ? (judge.online ? "已提交" : "已保存") : "未提交";
+        TextView status = text(statusText, 9, judge.submitted ? COLOR_GREEN : COLOR_MUTED, true);
         status.setGravity(Gravity.CENTER);
         status.setPadding(dp(6), dp(2), dp(6), dp(2));
         status.setBackground(roundedBackground(judge.submitted ? 0xFF113B32 : 0xFF15253A,
@@ -2463,7 +2516,10 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
     }
 
     private void showScoreOverlay() {
-        if (snapshot == null || !snapshot.allOnlineSubmitted || snapshot.connectedCount == 0) {
+        boolean archivedOnlyView = isLockedCompletedPoomsae() && snapshot != null
+                && snapshot.connectedCount == 0 && snapshot.submittedCount > 0;
+        boolean liveReady = snapshot != null && snapshot.allOnlineSubmitted && snapshot.connectedCount > 0;
+        if (!liveReady && !archivedOnlyView) {
             Toast.makeText(this, "请等待所有在线边裁提交后再展示得分", Toast.LENGTH_SHORT).show();
             return;
         }
@@ -2495,6 +2551,26 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
         scoreOverlay.bringToFront();
     }
 
+    private boolean isLockedCompletedPoomsae() {
+        return currentCompetition != null && !currentCompetition.isSparring()
+                && lockedCompletedPoomsaeMatch == currentMatchNumber;
+    }
+
+    private void closeScoreDisplayAndAdvance() {
+        if (currentCompetition == null || currentCompetition.isSparring()) {
+            hideScoreOverlay();
+            return;
+        }
+        Competition updated = competitionStore.findById(currentCompetition.id);
+        if (updated != null && competitionStore.findRecord(updated, currentMatchNumber) != null
+                && competitionStore.findNextPending(updated) != null) {
+            currentCompetition = updated;
+            nextRound();
+            return;
+        }
+        hideScoreOverlay();
+    }
+
     private void hideScoreOverlay() {
         if (scoreOverlay != null) {
             scoreOverlay.setVisibility(View.GONE);
@@ -2504,7 +2580,7 @@ public final class MainActivity extends Activity implements HostHttpServer.Liste
     private void showSparringNotice() {
         new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
                 .setTitle("比赛类型")
-                .setMessage("比赛类型在创建时确定，不能中途切换。\n\n如需竞技比赛，请返回首页创建或进入竞技比赛；竞技计分功能将在下一阶段接入。")
+                .setMessage("比赛类型在创建时确定，不能中途切换。\n\n如需竞技比赛，请返回首页创建或进入竞技比赛。")
                 .setPositiveButton("知道了", null)
                 .show();
     }

@@ -63,6 +63,7 @@ public final class HostHttpServer {
         public final int judgeId;
         public final String slot;
         public final boolean submitted;
+        public final boolean online;
         public final int standardTenths;
         public final int presentationTenths;
 
@@ -70,8 +71,30 @@ public final class HostHttpServer {
             this.judgeId = session.judgeId;
             this.slot = "J" + session.judgeId;
             this.submitted = session.submittedRoundId == currentRound;
+            this.online = session.connected;
             this.standardTenths = submitted ? session.standardTenths : -1;
             this.presentationTenths = submitted ? session.presentationTenths : -1;
+        }
+
+        private JudgeView(int judgeId, int standardTenths, int presentationTenths) {
+            this.judgeId = judgeId;
+            this.slot = "J" + judgeId;
+            this.submitted = true;
+            this.online = false;
+            this.standardTenths = standardTenths;
+            this.presentationTenths = presentationTenths;
+        }
+    }
+
+    public static final class RecordedJudgeScore {
+        public final int judgeId;
+        public final int standardTenths;
+        public final int presentationTenths;
+
+        public RecordedJudgeScore(int judgeId, int standardTenths, int presentationTenths) {
+            this.judgeId = judgeId;
+            this.standardTenths = standardTenths;
+            this.presentationTenths = presentationTenths;
         }
     }
 
@@ -153,6 +176,7 @@ public final class HostHttpServer {
         public int totalRounds = 3;
         public int foulLimit = 10;
         public int initialRound = 1;
+        public long initialRemainingMs = -1L;
         public String scoringSystem = "total";
         public String ruleMode = "noHead";
         public String weightClass = "";
@@ -381,6 +405,7 @@ public final class HostHttpServer {
     private String contestantUnit = "";
     private String contestantEvent = "";
     private long durationMs = DEFAULT_DURATION_MS;
+    private final List<RecordedJudgeScore> restoredScores = new ArrayList<>();
     private final SparringState sparring = new SparringState();
 
     public HostHttpServer(int preferredPort, Map<String, Resource> resources, Listener listener) {
@@ -493,6 +518,7 @@ public final class HostHttpServer {
     public Snapshot resetRound() {
         synchronized (lock) {
             roundId++;
+            restoredScores.clear();
             notifyLocked();
             return snapshotLocked();
         }
@@ -503,6 +529,45 @@ public final class HostHttpServer {
         synchronized (lock) {
             roundId++;
             matchNumber = Math.max(1, newMatchNumber);
+            restoredScores.clear();
+            notifyLocked();
+            return snapshotLocked();
+        }
+    }
+
+    /**
+     * Reopens an archived poomsae bout without losing its submitted judge scores. Connected
+     * sessions that still occupy the same J-slot inherit the recorded values and stay locked;
+     * missing slots remain visible as archived score cards until the host resets the round.
+     */
+    public Snapshot restoreRound(int newMatchNumber, List<RecordedJudgeScore> scores) {
+        synchronized (lock) {
+            roundId++;
+            matchNumber = Math.max(1, newMatchNumber);
+            restoredScores.clear();
+            RecordedJudgeScore[] byJudge = new RecordedJudgeScore[MAX_REFEREES + 1];
+            if (scores != null) {
+                for (RecordedJudgeScore score : scores) {
+                    if (score == null || score.judgeId < 1 || score.judgeId > MAX_REFEREES
+                            || score.standardTenths < 0 || score.standardTenths > 40
+                            || score.presentationTenths < 0 || score.presentationTenths > 60) {
+                        continue;
+                    }
+                    byJudge[score.judgeId] = new RecordedJudgeScore(score.judgeId,
+                            score.standardTenths, score.presentationTenths);
+                }
+            }
+            for (int i = 1; i <= MAX_REFEREES; i++) {
+                RecordedJudgeScore score = byJudge[i];
+                if (score == null) {
+                    continue;
+                }
+                restoredScores.add(score);
+                Session session = sessions[i - 1];
+                if (session != null) {
+                    applyRestoredScoreLocked(session, score);
+                }
+            }
             notifyLocked();
             return snapshotLocked();
         }
@@ -542,7 +607,9 @@ public final class HostHttpServer {
                 sparring.foulLimit = Math.max(1, Math.min(99, c.foulLimit));
                 sparring.roundDurationMs = Math.max(1_000L, Math.min(5_999_000L, c.roundDurationMs));
                 sparring.restDurationMs = Math.max(0L, Math.min(5_999_000L, c.restDurationMs));
-                sparring.remainingMs = sparring.roundDurationMs;
+                sparring.remainingMs = c.initialRemainingMs < 0L
+                        ? sparring.roundDurationMs
+                        : Math.max(0L, Math.min(sparring.roundDurationMs, c.initialRemainingMs));
                 sparring.redScore = Math.max(0, c.redScore);
                 sparring.blueScore = Math.max(0, c.blueScore);
                 sparring.redFouls = Math.max(0, c.redFouls);
@@ -976,6 +1043,9 @@ public final class HostHttpServer {
                 }
                 session.lastSeenNanos = now;
             }
+            if ("poomsae".equals(mode) && adoptRestoredScoreLocked(session)) {
+                changed = true;
+            }
             Response response = judgeStateResponseLocked(200, session, null);
             if (changed) {
                 notifyLocked();
@@ -1271,10 +1341,48 @@ public final class HostHttpServer {
         return count;
     }
 
-    private int submittedCountLocked() {
-        int count = 0;
+    private boolean adoptRestoredScoreLocked(Session session) {
+        if (session == null || session.submittedRoundId == roundId) {
+            return false;
+        }
+        for (RecordedJudgeScore score : restoredScores) {
+            if (score.judgeId == session.judgeId) {
+                applyRestoredScoreLocked(session, score);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void applyRestoredScoreLocked(Session session, RecordedJudgeScore score) {
+        session.submittedRoundId = roundId;
+        session.standardTenths = score.standardTenths;
+        session.presentationTenths = score.presentationTenths;
+    }
+
+    private int[] effectiveStandardLocked() {
+        int[] values = new int[MAX_REFEREES];
+        for (int i = 0; i < MAX_REFEREES; i++) {
+            values[i] = -1;
+        }
         for (Session session : sessions) {
             if (session != null && session.submittedRoundId == roundId) {
+                values[session.judgeId - 1] = session.standardTenths;
+            }
+        }
+        for (RecordedJudgeScore score : restoredScores) {
+            if (values[score.judgeId - 1] < 0) {
+                values[score.judgeId - 1] = score.standardTenths;
+            }
+        }
+        return values;
+    }
+
+    private int submittedCountLocked() {
+        int[] standards = effectiveStandardLocked();
+        int count = 0;
+        for (int value : standards) {
+            if (value >= 0) {
                 count++;
             }
         }
@@ -1295,15 +1403,31 @@ public final class HostHttpServer {
     }
 
     private double[] averagesLocked() {
+        int[] standards = effectiveStandardLocked();
         int standardSum = 0;
         int presentationSum = 0;
         int count = 0;
-        for (Session session : sessions) {
-            if (session != null && session.submittedRoundId == roundId) {
-                standardSum += session.standardTenths;
-                presentationSum += session.presentationTenths;
-                count++;
+        for (int i = 0; i < MAX_REFEREES; i++) {
+            if (standards[i] < 0) {
+                continue;
             }
+            Session session = sessions[i];
+            int presentation = session != null && session.submittedRoundId == roundId
+                    ? session.presentationTenths : -1;
+            if (presentation < 0) {
+                for (RecordedJudgeScore score : restoredScores) {
+                    if (score.judgeId == i + 1) {
+                        presentation = score.presentationTenths;
+                        break;
+                    }
+                }
+            }
+            if (presentation < 0) {
+                continue;
+            }
+            standardSum += standards[i];
+            presentationSum += presentation;
+            count++;
         }
         if (count == 0) {
             return new double[]{0.0, 0.0, 0.0};
@@ -1322,6 +1446,7 @@ public final class HostHttpServer {
     private Snapshot snapshotLocked() {
         List<JudgeView> online = new ArrayList<>();
         List<JudgeView> submitted = new ArrayList<>();
+        JudgeView[] submittedByJudge = new JudgeView[MAX_REFEREES + 1];
         for (Session session : sessions) {
             if (session == null) {
                 continue;
@@ -1330,7 +1455,18 @@ public final class HostHttpServer {
                 online.add(new JudgeView(session, roundId));
             }
             if (session.submittedRoundId == roundId) {
-                submitted.add(new JudgeView(session, roundId));
+                submittedByJudge[session.judgeId] = new JudgeView(session, roundId);
+            }
+        }
+        for (RecordedJudgeScore score : restoredScores) {
+            if (submittedByJudge[score.judgeId] == null) {
+                submittedByJudge[score.judgeId] = new JudgeView(score.judgeId,
+                        score.standardTenths, score.presentationTenths);
+            }
+        }
+        for (int i = 1; i <= MAX_REFEREES; i++) {
+            if (submittedByJudge[i] != null) {
+                submitted.add(submittedByJudge[i]);
             }
         }
         double[] averages = averagesLocked();

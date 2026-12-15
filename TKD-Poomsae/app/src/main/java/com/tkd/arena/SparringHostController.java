@@ -121,6 +121,7 @@ final class SparringHostController {
     private boolean restTenSecondHornPlayed;
     private boolean finishingMatch;
     private boolean settingsChanging;
+    private boolean reopenedCompletedRecord;
     private ToneGenerator toneGenerator;
     private int onlineRefereeCount;
     private String hostAddress = "";
@@ -710,6 +711,7 @@ final class SparringHostController {
             restDurationMs = settings.restDurationMs;
             totalRounds = settings.totalRounds;
         }
+        reopenedCompletedRecord = record != null && loadSavedRecord;
 
         SparringConfig config = new SparringConfig();
         config.matchNumber = currentMatchNumber;
@@ -719,6 +721,7 @@ final class SparringHostController {
         config.foulLimit = settings.foulLimit;
         config.scoringSystem = settings.scoringSystem;
         config.ruleMode = settings.mode;
+        config.initialRemainingMs = record != null ? 0L : -1L;
 
         if (record != null) {
             config.initialRound = record.finalRound;
@@ -777,13 +780,13 @@ final class SparringHostController {
         }
         phase = "ready";
         currentRound = config.initialRound;
-        remainingMs = roundDurationMs;
+        remainingMs = reopenedCompletedRecord ? 0L : roundDurationMs;
         restTenSecondHornPlayed = false;
         hideWinnerOverlay();
         hideRestOverlay();
         if (record != null) {
             Toast.makeText(activity, "已打开场次 " + formatMatchNumber(currentMatchNumber)
-                    + "，可重新计时、重置或终止判定", Toast.LENGTH_LONG).show();
+                    + "（0:00），需先重置才能重新计时或修改比分", Toast.LENGTH_LONG).show();
         }
         render();
     }
@@ -845,7 +848,7 @@ final class SparringHostController {
         } else if ("ended".equals(phase) || "advantage".equals(phase)) {
             text = "0.0秒";
             color = WHITE;
-        } else if (remainingMs <= 10_000L) {
+        } else if (("running".equals(phase) || "paused".equals(phase)) && remainingMs <= 10_000L) {
             text = String.format(Locale.US, "%.1f秒", Math.max(0L, remainingMs) / 1000.0);
             color = ((SystemClock.elapsedRealtime() / 500L) % 2L == 0L) ? GOLD : WHITE;
         } else {
@@ -861,6 +864,8 @@ final class SparringHostController {
             tvPhaseHint.setText("局 间 休 息");
         } else if ("ended".equals(phase) || "advantage".equals(phase)) {
             tvPhaseHint.setText("比 赛 结 束");
+        } else if (reopenedCompletedRecord) {
+            tvPhaseHint.setText("已 结 束 · 请 先 重 置");
         } else {
             tvPhaseHint.setText("等 待 开 始");
         }
@@ -868,14 +873,16 @@ final class SparringHostController {
 
     private void renderControls(SparringSnapshot s) {
         boolean activeRound = "ready".equals(phase) || "paused".equals(phase) || "running".equals(phase);
-        if ("running".equals(phase)) {
+        if (reopenedCompletedRecord) {
+            btnStartPause.setText("需先重置");
+        } else if ("running".equals(phase)) {
             btnStartPause.setText("暂停");
         } else if (activeRound) {
             btnStartPause.setText("开始");
         } else {
             btnStartPause.setText("等待");
         }
-        btnStartPause.setEnabled(activeRound);
+        btnStartPause.setEnabled(activeRound && !reopenedCompletedRecord);
         btnReset.setEnabled(activeRound && competition != null);
         btnEndMatch.setEnabled(activeRound && competition != null);
         boolean foulEnabled = "running".equals(phase) || "paused".equals(phase);
@@ -932,6 +939,10 @@ final class SparringHostController {
     }
 
     private void toggleClock() {
+        if (reopenedCompletedRecord) {
+            Toast.makeText(activity, "已结束场次不能直接开始，请先点击“重置”", Toast.LENGTH_SHORT).show();
+            return;
+        }
         if ("running".equals(phase)) {
             pauseClock(true);
             return;
@@ -1084,6 +1095,7 @@ final class SparringHostController {
     }
 
     private void performReset(String scope) {
+        reopenedCompletedRecord = false;
         running = false;
         handler.removeCallbacks(clockTicker);
         restTenSecondHornPlayed = false;
